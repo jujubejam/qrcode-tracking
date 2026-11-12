@@ -103,7 +103,7 @@ html, body {
   transition: outline-color 0.1s, box-shadow 0.1s;
 }
 
-.corner-marker.detected {
+body.debug .corner-marker.detected {
   outline-color: #00ff88;
   box-shadow: 0 0 16px #00ff88;
 }
@@ -168,4 +168,54 @@ body.waiting #waitingMessage {
 @keyframes waiting-pulse {
   0%, 100% { opacity: 0.35; }
   50% { opacity: 1; }
+}
+
+/* Debug tools (camera picker, focus, readouts, the corners' green "seen"
+   outline) stay hidden until the ladybug or the D key turns them on. */
+body:not(.debug) .debug {
+  display: none;
+}
+
+/* Bottom center, clear of the corner markers. */
+#debugToggle {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 0.2s;
+}
+
+#debugToggle:hover,
+body.debug #debugToggle {
+  opacity: 1;
+}
+
+#debugToggle svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  stroke: #111;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+#debugToggle .head {
+  fill: #111;
+}
+
+#debugToggle .shell {
+  fill: #d8281e;
+}
+
+#debugToggle .spot {
+  fill: #111;
+  stroke: none;
 }

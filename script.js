@@ -205,6 +205,37 @@ for (const marker of CORNER_MARKERS) {
   marker.element.innerHTML = arDictionary.generateSVG(marker.id);
 }
 
+// Debug tools are hidden unless switched on with the ladybug button or the D
+// key. The choice is remembered across reloads.
+const DEBUG_STORAGE_KEY = 'debug';
+const debugToggle = document.getElementById('debugToggle');
+
+function setDebug(on) {
+  document.body.classList.toggle('debug', on);
+  debugToggle.setAttribute('aria-pressed', String(on));
+  try {
+    localStorage.setItem(DEBUG_STORAGE_KEY, on ? '1' : '0');
+  } catch {
+    // Storage blocked: it just won't survive a reload.
+  }
+}
+
+debugToggle.addEventListener('click', () => {
+  setDebug(!document.body.classList.contains('debug'));
+});
+
+window.addEventListener('keydown', (event) => {
+  if (event.key.toLowerCase() === 'd' && !event.metaKey && !event.ctrlKey && !event.altKey && event.target.tagName !== 'SELECT') {
+    setDebug(!document.body.classList.contains('debug'));
+  }
+});
+
+try {
+  setDebug(localStorage.getItem(DEBUG_STORAGE_KEY) === '1');
+} catch {
+  setDebug(false);
+}
+
 function videoConstraints(deviceId) {
   return {
     video: {
