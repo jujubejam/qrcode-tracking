@@ -56,6 +56,20 @@ html, body {
   max-width: 60vw;
 }
 
+/* Top center, between the top corner markers. Blurred just enough that the
+   camera can't decode the tiny markers inside it, while a person can still
+   see where the monitor sits in the frame. */
+#cameraPreview {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  width: 480px;
+  border: 2px solid #F5E2BA;
+  filter: blur(1.5px);
+}
+
 #errorLog {
   position: absolute;
   bottom: 76px;

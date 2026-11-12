@@ -470,6 +470,9 @@ function tick() {
     const arMarkers = arDetector.detect(frame);
     updateHomography(arMarkers);
     trackArucoCharacters(arMarkers);
+    if (document.body.classList.contains('debug')) {
+      drawCameraPreview(arMarkers);
+    }
 
     // Fire-and-forget: scanForQRCodes() is async, and this loop shouldn't
     // stall waiting on it. Rendering (below) always uses whatever the most
@@ -495,16 +498,51 @@ function tick() {
 // found, (re)solves the homography from their known screen positions and
 // detected camera positions. If any are missing this frame (temporarily
 // occluded, out of view, etc.), the previous homography is kept as-is.
+// hammingDistance is how many of a marker's 36 squares were misread (0 is a
+// perfect read). Every two markers in this dictionary differ in at least 12
+// squares, so a read off by one or two can only be the marker it's closest
+// to; the C922 webcam routinely reads them that way. Reads further off are
+// treated as not seeing the marker at all, rather than risking a wrong id.
+const MAX_MISREAD_SQUARES = 2;
+
+function isTrustedRead(marker) {
+  return marker.hammingDistance <= MAX_MISREAD_SQUARES;
+}
+
+// Debug mode's small view of what the camera sees, with every marker it made
+// out outlined: green for a trusted read, yellow for one too far off. The
+// preview is blurred on screen (see style.css) so the camera can't read the
+// little markers inside it as real ones.
+const cameraPreview = document.getElementById('cameraPreview');
+const cameraPreviewCtx = cameraPreview.getContext('2d');
+
+function drawCameraPreview(arMarkers) {
+  const scale = cameraPreview.width / sampleCanvas.width;
+  cameraPreview.height = Math.round(sampleCanvas.height * scale);
+  cameraPreviewCtx.drawImage(sampleCanvas, 0, 0, cameraPreview.width, cameraPreview.height);
+
+  cameraPreviewCtx.lineWidth = 2;
+  cameraPreviewCtx.font = 'bold 12px monospace';
+  for (const marker of arMarkers) {
+    const color = isTrustedRead(marker) ? '#00ff88' : '#ffd400';
+    cameraPreviewCtx.strokeStyle = color;
+    cameraPreviewCtx.fillStyle = color;
+    cameraPreviewCtx.beginPath();
+    marker.corners.forEach((corner, i) => {
+      const method = i === 0 ? 'moveTo' : 'lineTo';
+      cameraPreviewCtx[method](corner.x * scale, corner.y * scale);
+    });
+    cameraPreviewCtx.closePath();
+    cameraPreviewCtx.stroke();
+    cameraPreviewCtx.fillText(String(marker.id), marker.corners[0].x * scale, marker.corners[0].y * scale - 3);
+  }
+}
+
 function updateHomography(arMarkers) {
   const correspondences = [];
 
   for (const marker of CORNER_MARKERS) {
-    // hammingDistance is 0 only for an exact bit-for-bit match. A nonzero
-    // distance means the read was corrupted (e.g. by glare) and the library
-    // guessed the closest known code — which can be flat-out wrong, so
-    // those are treated the same as not seeing the marker at all rather than
-    // risking a bad point in the homography.
-    const detected = arMarkers.find((m) => m.id === marker.id && m.hammingDistance === 0);
+    const detected = arMarkers.find((m) => m.id === marker.id && isTrustedRead(m));
     marker.element.classList.toggle('detected', !!detected);
 
     if (detected) {
@@ -523,7 +561,7 @@ function updateHomography(arMarkers) {
 // Characters can also be printed ArUco markers from the same dictionary as
 // the corners, which read far more reliably overhead than QR codes. Each
 // marker id stands in for a character's QR text, so everything downstream
-// (halos, names, facing) treats the two the same. Only exact reads count,
+// (halos, names, facing) treats the two the same. Only trusted reads count,
 // as with the corners.
 const ARUCO_CHARACTER_IDS = {
   4: 'object-a',
@@ -538,7 +576,7 @@ function trackArucoCharacters(arMarkers) {
   // camera can't see the tag" apart from "it sees it but misreads it".
   arucoReadsEl.textContent = `ArUco: ${arMarkers.map((m) => `${m.id}${m.hammingDistance ? ` (d${m.hammingDistance})` : ''}`).join(' ') || 'none'}${homography ? '' : ', not calibrated'}`;
   const detections = arMarkers
-    .filter((m) => m.hammingDistance === 0 && ARUCO_CHARACTER_IDS[m.id])
+    .filter((m) => isTrustedRead(m) && ARUCO_CHARACTER_IDS[m.id])
     .map((m) => {
       const [topLeftCorner, topRightCorner, bottomRightCorner, bottomLeftCorner] = m.corners;
       return {
