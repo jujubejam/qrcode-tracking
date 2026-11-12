@@ -5,6 +5,15 @@ const stage = document.getElementById('stage');
 const stageCtx = stage.getContext('2d');
 const detectedCodesEl = document.getElementById('detectedCodes');
 
+// Script errors show on the page in debug mode, since Safari otherwise only
+// reports them in its developer tools.
+const errorLogEl = document.getElementById('errorLog');
+function showError(message) {
+  errorLogEl.textContent = `Error: ${message}`;
+}
+window.addEventListener('error', (event) => showError(event.message));
+window.addEventListener('unhandledrejection', (event) => showError(event.reason?.message || event.reason));
+
 // Only these specific physical tokens get a halo; any other code is
 // tracked (for calibration/detection purposes) but shows nothing. Each halo
 // is a hologram: its colors shimmer within `spread` degrees of `hue`, so the
@@ -346,6 +355,7 @@ startStream(savedCameraId())
   .then(populateCameraOptions)
   .catch((error) => {
     console.error('Unable to access camera:', error);
+    showError(`camera: ${error.message || error}`);
   });
 
 function resizeStage() {
@@ -1154,6 +1164,7 @@ async function scanForQRCodes() {
     updateTrackedTokens(latestDetections.filter((detection) => isOnMonitor(detection.location)));
   } catch (error) {
     console.error('QR decode failed:', error);
+    showError(`QR decode: ${error.message || error}`);
   } finally {
     detectionInFlight = false;
   }

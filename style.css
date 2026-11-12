@@ -56,6 +56,17 @@ html, body {
   max-width: 60vw;
 }
 
+#errorLog {
+  position: absolute;
+  bottom: 76px;
+  left: 160px;
+  z-index: 2;
+  margin: 0;
+  font: 14px monospace;
+  color: #ff5a4f;
+  max-width: 60vw;
+}
+
 #arucoReads {
   position: absolute;
   bottom: 56px;
