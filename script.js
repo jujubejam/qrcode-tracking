@@ -414,7 +414,13 @@ const ARUCO_CHARACTER_IDS = {
   5: 'phone',
 };
 
+const arucoReadsEl = document.getElementById('arucoReads');
+
 function trackArucoCharacters(arMarkers) {
+  // Every marker the camera made out this frame, and how far its read was
+  // from an exact match (d0 = exact; anything else is ignored). Tells "the
+  // camera can't see the tag" apart from "it sees it but misreads it".
+  arucoReadsEl.textContent = `ArUco: ${arMarkers.map((m) => `${m.id}${m.hammingDistance ? ` (d${m.hammingDistance})` : ''}`).join(' ') || 'none'}${homography ? '' : ', not calibrated'}`;
   const detections = arMarkers
     .filter((m) => m.hammingDistance === 0 && ARUCO_CHARACTER_IDS[m.id])
     .map((m) => {

@@ -42,7 +42,7 @@ html, body {
   text-shadow: 0 0 4px #000;
 }
 
-/* The two debug readouts below sit to the right of the bottom-left corner
+/* The three debug readouts below sit to the right of the bottom-left corner
    marker (16px margin + 100px marker + 16px gap) so they never draw over
    it: text on top of a marker can stop it being detected. */
 #detectedCodes {
@@ -54,6 +54,16 @@ html, body {
   font: 14px monospace;
   color: #00ff88;
   max-width: 60vw;
+}
+
+#arucoReads {
+  position: absolute;
+  bottom: 56px;
+  left: 132px;
+  z-index: 2;
+  margin: 0;
+  font: 14px monospace;
+  color: #ffb3d9;
 }
 
 #detectionRate {
