@@ -378,7 +378,7 @@ function paintMeadow(width, height) {
   const ctx = canvas.getContext('2d');
   const random = (min, max) => min + Math.random() * (max - min);
 
-  ctx.fillStyle = '#41702c';
+  ctx.fillStyle = '#6fa64c';
   ctx.fillRect(0, 0, width, height);
 
   for (let i = 0; i < 70; i += 1) {
@@ -386,7 +386,7 @@ function paintMeadow(width, height) {
     const y = random(0, height);
     const r = random(120, 420);
     const patch = ctx.createRadialGradient(x, y, 0, x, y, r);
-    const color = `${random(75, 115)}, ${random(35, 60)}%, ${random(22, 45)}%`;
+    const color = `${random(78, 112)}, ${random(40, 60)}%, ${random(42, 62)}%`;
     patch.addColorStop(0, `hsla(${color}, 0.45)`);
     patch.addColorStop(1, `hsla(${color}, 0)`);
     ctx.fillStyle = patch;
@@ -400,7 +400,7 @@ function paintMeadow(width, height) {
     const y = random(0, height);
     const length = random(7, 20);
     const lean = random(-0.5, 0.5);
-    ctx.strokeStyle = `hsl(${random(72, 118)}, ${random(35, 65)}%, ${random(18, 50)}%)`;
+    ctx.strokeStyle = `hsl(${random(75, 115)}, ${random(40, 65)}%, ${random(34, 66)}%)`;
     ctx.lineWidth = random(0.8, 1.8);
     ctx.beginPath();
     ctx.moveTo(x, y);

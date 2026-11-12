@@ -112,7 +112,7 @@ html, body {
   height: 100vh;
   z-index: 1;
   /* Plain green until script.js paints the grass field (see paintMeadow). */
-  background: #41702c center / cover no-repeat;
+  background: #6fa64c center / cover no-repeat;
 }
 
 /* Fixed-position ArUco markers the camera uses to continuously (re)compute
