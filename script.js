@@ -1,5 +1,6 @@
 const video = document.getElementById('webcam');
 const cameraSelect = document.getElementById('cameraSelect');
+const focusStatusEl = document.getElementById('focusStatus');
 const stage = document.getElementById('stage');
 const stageCtx = stage.getContext('2d');
 const statusEl = document.getElementById('status');
@@ -364,6 +365,40 @@ async function startStream(deviceId) {
 
   currentStream = await navigator.mediaDevices.getUserMedia(videoConstraints(deviceId));
   video.srcObject = currentStream;
+  lockFocus(currentStream.getVideoTracks()[0]);
+}
+
+// A webcam that keeps refocusing blurs the corner markers every time it
+// hunts. Where the browser exposes focus control, let the camera focus once
+// on the screen, then hold that focus. Many browsers (Safari on a Mac
+// included) don't expose it, and the readout says so.
+const FOCUS_SETTLE_MS = 2500;
+
+async function lockFocus(track) {
+  const modes = track?.getCapabilities?.().focusMode || [];
+  if (modes.includes('manual')) {
+    focusStatusEl.textContent = 'focus: settling…';
+    await new Promise((resolve) => setTimeout(resolve, FOCUS_SETTLE_MS));
+    if (track.readyState !== 'live') {
+      return;
+    }
+    try {
+      await track.applyConstraints({ advanced: [{ focusMode: 'manual' }] });
+      focusStatusEl.textContent = 'focus: locked';
+      return;
+    } catch (error) {
+      console.warn('Unable to lock focus:', error);
+    }
+  } else if (modes.includes('single-shot')) {
+    try {
+      await track.applyConstraints({ advanced: [{ focusMode: 'single-shot' }] });
+      focusStatusEl.textContent = 'focus: locked';
+      return;
+    } catch (error) {
+      console.warn('Unable to lock focus:', error);
+    }
+  }
+  focusStatusEl.textContent = 'focus: auto (browser has no focus control)';
 }
 
 async function populateCameraOptions() {

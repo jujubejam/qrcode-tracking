@@ -31,6 +31,17 @@ html, body {
   padding: 4px 8px;
 }
 
+#focusStatus {
+  position: absolute;
+  top: 175px;
+  left: 16px;
+  z-index: 2;
+  margin: 0;
+  font: 12px monospace;
+  color: #F5E2BA;
+  text-shadow: 0 0 4px #000;
+}
+
 #status {
   position: absolute;
   top: 143px;
