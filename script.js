@@ -254,9 +254,9 @@ for (const marker of STATUS_MARKERS) {
 // `singular` and `plural` are how each land reads after a name ("JuJu needs
 // help", "JuJu and 雨轩 need help").
 const LANDS = [
-  { element: document.getElementById('landZone1'), marker: document.querySelector('.status-marker-1'), name: 'doing great', singular: 'is doing great', plural: 'are doing great' },
-  { element: document.getElementById('landZone2'), marker: document.querySelector('.status-marker-2'), name: 'alright', singular: 'is alright', plural: 'are alright' },
-  { element: document.getElementById('landZone3'), marker: document.querySelector('.status-marker-3'), name: 'need help', singular: 'needs help', plural: 'need help' },
+  { element: document.getElementById('landZone1'), name: 'doing great', singular: 'is doing great', plural: 'are doing great' },
+  { element: document.getElementById('landZone2'), name: 'alright', singular: 'is alright', plural: 'are alright' },
+  { element: document.getElementById('landZone3'), name: 'need help', singular: 'needs help', plural: 'need help' },
 ];
 
 function landNamed(name) {
@@ -324,109 +324,6 @@ function updateCharacterLands() {
     .join('  |  ');
 }
 
-// ---------------------------------------------------------------------------
-// Treadmill: the world (map and lands) is bigger than the screen. A character
-// standing near any edge of the screen scrolls the world under it, revealing
-// what was hidden past that edge, the way a treadmill moves the ground under
-// someone walking in place. The characters themselves are physical tokens, so
-// they never move on screen; only the world does.
-// ---------------------------------------------------------------------------
-
-// Lands sit this many screen widths apart, so only one is in full view at a
-// time and the others are hidden off to the sides. The world is exactly wide
-// enough to center each land on screen; its height follows the map's own
-// proportions. Scrolling stops at the world's edges.
-const LAND_SPACING_SCREENS = 0.75;
-// worldmap.jpg is 2560x1707.
-const MAP_ASPECT = 1707 / 2560;
-// How far in from each edge (as a fraction of the screen's width or height) a
-// character starts pushing the world, and how fast the world moves when a
-// character is right at the edge. Deeper into the edge zone scrolls faster.
-const EDGE_ZONE_FRACTION = 0.2;
-const MAX_SCROLL_PX_PER_SEC = 350;
-
-// The world point shown at the screen's top-left corner. Starts vertically
-// centered, with the lands (which sit on the map's middle line) mid-screen.
-const worldScroll = { x: 0, y: 0 };
-
-function worldSize() {
-  const width = window.innerWidth * (1 + (LANDS.length - 1) * LAND_SPACING_SCREENS);
-  return { width, height: Math.max(window.innerHeight, width * MAP_ASPECT) };
-}
-
-function clampWorldScroll() {
-  const { width, height } = worldSize();
-  worldScroll.x = Math.max(0, Math.min(width - window.innerWidth, worldScroll.x));
-  worldScroll.y = Math.max(0, Math.min(height - window.innerHeight, worldScroll.y));
-}
-
-function landWorldPosition(index) {
-  return {
-    x: window.innerWidth * (0.5 + index * LAND_SPACING_SCREENS),
-    y: worldSize().height / 2,
-  };
-}
-
-// -1 (fully in the near edge zone) to 1 (fully in the far one), 0 elsewhere,
-// along one axis of a screen `length` long.
-function edgePush(position, length) {
-  const zone = length * EDGE_ZONE_FRACTION;
-  if (position < zone) {
-    return -Math.min(1, (zone - position) / zone);
-  }
-  if (position > length - zone) {
-    return Math.min(1, (position - (length - zone)) / zone);
-  }
-  return 0;
-}
-
-// Moving the land boxes themselves (rather than only redrawing them) keeps
-// each one's rendered box the single source of truth for its hit-test, so
-// landContaining and pointing need no changes.
-function layoutWorld() {
-  LANDS.forEach((land, index) => {
-    const { x, y } = landWorldPosition(index);
-    for (const element of [land.element, land.marker]) {
-      element.style.left = `${x - worldScroll.x}px`;
-      element.style.top = `${y - worldScroll.y}px`;
-    }
-  });
-  stage.style.backgroundSize = `${worldSize().width}px auto`;
-  stage.style.backgroundPosition = `${-worldScroll.x}px ${-worldScroll.y}px`;
-}
-
-function edgePushAt(point) {
-  return { x: edgePush(point.x, window.innerWidth), y: edgePush(point.y, window.innerHeight) };
-}
-
-// Characters at opposite edges cancel each other out. Returns how far the
-// world actually moved, which is zero at the world's edges even while a
-// character is pushing.
-function updateTreadmill(dt) {
-  const push = { x: 0, y: 0 };
-  if (homography) {
-    for (const data of Object.keys(CHARACTER_NAMES)) {
-      const token = trackedTokens.get(data);
-      if (token) {
-        const characterPush = edgePushAt(applyHomography(homography, centerOf(token.location)));
-        push.x += characterPush.x;
-        push.y += characterPush.y;
-      }
-    }
-  }
-
-  const before = { ...worldScroll };
-  const step = MAX_SCROLL_PX_PER_SEC * dt;
-  worldScroll.x += Math.max(-1, Math.min(1, push.x)) * step;
-  worldScroll.y += Math.max(-1, Math.min(1, push.y)) * step;
-  clampWorldScroll();
-  layoutWorld();
-  return { x: worldScroll.x - before.x, y: worldScroll.y - before.y };
-}
-
-worldScroll.y = (worldSize().height - window.innerHeight) / 2;
-layoutWorld();
-
 function videoConstraints(deviceId) {
   return {
     video: {
@@ -481,8 +378,6 @@ function resizeStage() {
 
 window.addEventListener('resize', () => {
   resizeStage();
-  clampWorldScroll();
-  layoutWorld();
 });
 resizeStage();
 
@@ -519,13 +414,12 @@ function tick() {
     detectPointing();
 
     // Capped so a stalled frame (e.g. the tab was hidden) can't jump the
-    // world or the animations.
+    // animations.
     const now = performance.now();
     const dt = lastFrameAt === null ? 0 : Math.min(0.1, (now - lastFrameAt) / 1000);
     lastFrameAt = now;
 
-    const scrolled = updateTreadmill(dt);
-    updateCharacters(dt, scrolled);
+    updateCharacters(dt);
     updatePairs(now, dt);
     document.body.classList.toggle('waiting', !Object.keys(CHARACTER_NAMES).some((data) => trackedTokens.has(data)));
     renderStage(now);
@@ -583,8 +477,6 @@ function averageOf(points) {
 // Position and movement: what each character's place on the monitor, and how
 // it's moving relative to the lands and to the other characters, does.
 //  - Into / out of the monitor: the portal pops open, or shrinks closed.
-//  - At the rim: the world moves like a treadmill and the portal blinks, since
-//    the token itself stands still.
 //  - Toward / away from "need help": a black poisonous aura with pirate flags
 //    gathers while a character approaches, and fades as it walks away.
 //  - Toward / away from each other: a blinking bond builds between two
@@ -696,21 +588,20 @@ function distanceToRect(point, rect) {
 
 // A character's last geometry is kept after it leaves, so its portal can
 // close where it was.
-function updateCharacters(dt, scrolled) {
+function updateCharacters(dt) {
   const needHelpRect = elementRect(landNamed('need help').element);
 
   for (const data of Object.keys(CHARACTER_NAMES)) {
     const token = homography ? trackedTokens.get(data) : null;
     let state = characterStates.get(data);
     if (!state) {
-      state = { geometry: null, present: false, open: 0, pushing: 0, poison: 0, help: { distance: null, rate: 0 }, helpReach: 0 };
+      state = { geometry: null, present: false, open: 0, poison: 0, help: { distance: null, rate: 0 }, helpReach: 0 };
       characterStates.set(data, state);
     }
 
     state.present = !!token;
     state.open = approach(state.open, state.present ? 1 : 0, PORTAL_OPEN_PER_SEC * dt);
     if (!state.present) {
-      state.pushing = 0;
       state.help.distance = null;
       state.poison = approach(state.poison, 0, POISON_FADE_PER_SEC * dt);
       continue;
@@ -718,14 +609,6 @@ function updateCharacters(dt, scrolled) {
     state.geometry = characterGeometry(token.location);
     const { center } = state.geometry;
 
-    // How hard it pushes the treadmill, counted only along an axis the world
-    // actually moved in that direction.
-    const push = edgePushAt(center);
-    const along = (p, moved) => (moved !== 0 && Math.sign(p) === Math.sign(moved) ? Math.abs(p) : 0);
-    state.pushing = Math.max(along(push.x, scrolled.x), along(push.y, scrolled.y));
-
-    // The treadmill moving the box toward a character counts as walking
-    // toward it, which is what it is in the world.
     const reach = (needHelpRect.right - needHelpRect.left) * POISON_REACH;
     const rawDistance = distanceToRect(center, needHelpRect);
     trackDistance(state.help, rawDistance, dt);
@@ -841,14 +724,9 @@ function drawCharacter(data, state, t) {
     drawPoisonAura(portalCenter, radius, poison, t);
   }
 
-  // Pushing the treadmill blinks the portal, faster the deeper into the rim.
-  let alpha = state.open;
-  if (state.pushing > 0) {
-    alpha *= 1 - 0.45 * state.pushing * (0.5 + 0.5 * Math.sin(t * (8 + 8 * state.pushing)));
-  }
   const portalImage = PORTAL_IMAGES_BY_DATA[data];
   if (portalImage) {
-    drawPortal(portalImage, portalCenter, radius * Math.max(0, easeOutBack(state.open)), alpha);
+    drawPortal(portalImage, portalCenter, radius * Math.max(0, easeOutBack(state.open)), state.open);
   }
   if (state.open < 1) {
     drawPortalRing(portalCenter, radius, state.open);
@@ -1229,7 +1107,7 @@ function centerOf(location) {
 // The camera sees the whole table, not just the monitor. A code counts as on
 // the monitor while any part of it is within the outer edges of the corner
 // markers. One entirely past them is dropped before tracking, as if it
-// weren't there: no portal, no name, no land, no treadmill.
+// weren't there: no portal, no name, no land.
 function monitorBounds() {
   const topLeft = CORNER_MARKERS[0].element.getBoundingClientRect();
   const bottomRight = CORNER_MARKERS[2].element.getBoundingClientRect();
