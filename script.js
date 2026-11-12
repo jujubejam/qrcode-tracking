@@ -709,7 +709,6 @@ function drawHologramHalo(center, radius, style, alpha, t) {
   };
 
   stageCtx.save();
-  stageCtx.globalCompositeOperation = 'lighter';
   stageCtx.globalAlpha = alpha;
 
   const glow = stageCtx.createRadialGradient(center.x, center.y, radius * 0.45, center.x, center.y, radius * 1.4);

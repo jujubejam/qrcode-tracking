@@ -86,7 +86,11 @@ html, body {
   width: 100vw;
   height: 100vh;
   z-index: 1;
-  background: #000;
+  /* A mowed grass field: soft light and dark stripes over a green that's
+     brightest in the middle. */
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.05) 0 120px, rgba(0, 0, 0, 0.05) 120px 240px),
+    radial-gradient(ellipse at center, #5aa845 0%, #47913a 60%, #367a2d 100%);
 }
 
 /* Fixed-position ArUco markers the camera uses to continuously (re)compute
@@ -141,7 +145,7 @@ html, body {
 }
 
 body.waiting #stage {
-  filter: grayscale(0.8) brightness(0.4);
+  filter: grayscale(0.5) brightness(0.75);
 }
 
 #waitingMessage {
