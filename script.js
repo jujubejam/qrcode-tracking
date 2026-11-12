@@ -238,8 +238,14 @@ debugToggle.addEventListener('click', () => {
 });
 
 window.addEventListener('keydown', (event) => {
-  if (event.key.toLowerCase() === 'd' && !event.metaKey && !event.ctrlKey && !event.altKey && event.target.tagName !== 'SELECT') {
+  if (event.metaKey || event.ctrlKey || event.altKey || event.target.tagName === 'SELECT') {
+    return;
+  }
+  const key = event.key.toLowerCase();
+  if (key === 'd') {
     setDebug(!document.body.classList.contains('debug'));
+  } else if (key === 'b') {
+    nextBackground();
   }
 });
 
@@ -367,20 +373,67 @@ function resizeStage() {
   stage.height = window.innerHeight;
 }
 
-// A natural grass field, painted once per screen size and shown as the
-// stage's background (the stage itself is cleared every frame): uneven
-// patches of lighter and darker ground, tens of thousands of blades leaning
-// every which way, and a scattering of tiny wildflowers.
-const BLADE_AREA_PX = 45;
-const FLOWER_AREA_PX = 9000;
-let meadowUrl = null;
+// Backgrounds are painted once per screen size onto an offscreen canvas and
+// shown as the stage's CSS background (the stage itself is cleared every
+// frame). The B key or the island button switches between them, and the
+// choice is remembered across reloads.
+const BACKGROUNDS = [
+  { name: 'meadow', paint: paintMeadow },
+  { name: 'island', paint: paintIsland },
+];
+const BACKGROUND_STORAGE_KEY = 'background';
+let backgroundIndex = 0;
+let backgroundUrl = null;
 
-function paintMeadow(width, height) {
+try {
+  const saved = BACKGROUNDS.findIndex((background) => background.name === localStorage.getItem(BACKGROUND_STORAGE_KEY));
+  backgroundIndex = Math.max(0, saved);
+} catch {
+  // Storage blocked: start on the first background.
+}
+
+function random(min, max) {
+  return min + Math.random() * (max - min);
+}
+
+function paintBackground() {
+  const { width, height } = stage;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  const random = (min, max) => min + Math.random() * (max - min);
+  BACKGROUNDS[backgroundIndex].paint(canvas.getContext('2d'), width, height);
+
+  canvas.toBlob((blob) => {
+    if (!blob) {
+      return;
+    }
+    if (backgroundUrl) {
+      URL.revokeObjectURL(backgroundUrl);
+    }
+    backgroundUrl = URL.createObjectURL(blob);
+    stage.style.backgroundImage = `url(${backgroundUrl})`;
+  });
+}
+
+function nextBackground() {
+  backgroundIndex = (backgroundIndex + 1) % BACKGROUNDS.length;
+  try {
+    localStorage.setItem(BACKGROUND_STORAGE_KEY, BACKGROUNDS[backgroundIndex].name);
+  } catch {
+    // Storage blocked: it just won't survive a reload.
+  }
+  paintBackground();
+}
+
+document.getElementById('backgroundToggle').addEventListener('click', nextBackground);
+
+// A natural grass field: uneven patches of lighter and darker ground, tens of
+// thousands of blades leaning every which way, and a scattering of tiny
+// wildflowers.
+const BLADE_AREA_PX = 45;
+const FLOWER_AREA_PX = 9000;
+
+function paintMeadow(ctx, width, height) {
 
   ctx.fillStyle = '#6fa64c';
   ctx.fillRect(0, 0, width, height);
@@ -422,30 +475,196 @@ function paintMeadow(width, height) {
     ctx.fill();
   }
   ctx.globalAlpha = 1;
+}
 
-  canvas.toBlob((blob) => {
-    if (!blob) {
-      return;
+// A sandy island seen from above in a blue ocean: deep water at the screen's
+// edges turning turquoise in the shallows, soft ripples, a ring of foam, a
+// sandy beach with a few starfish and shells, and a green heart with palm
+// trees. The island fills most of the screen, so the tags sit on sand.
+function paintIsland(ctx, width, height) {
+  const cx = width / 2;
+  const cy = height / 2;
+  const rx = width * 0.36;
+  const ry = height * 0.36;
+  const phases = [random(0, 6), random(0, 6), random(0, 6)];
+  // The island's wobbly outline, `scale` times its size.
+  const islandPath = (scale) => {
+    ctx.beginPath();
+    for (let i = 0; i <= 120; i += 1) {
+      const a = (i / 120) * Math.PI * 2;
+      const r = scale * (1 + 0.07 * Math.sin(3 * a + phases[0]) + 0.05 * Math.sin(5 * a + phases[1]) + 0.025 * Math.sin(9 * a + phases[2]));
+      const x = cx + Math.cos(a) * rx * r;
+      const y = cy + Math.sin(a) * ry * r;
+      if (i === 0) {
+        ctx.moveTo(x, y);
+      } else {
+        ctx.lineTo(x, y);
+      }
     }
-    if (meadowUrl) {
-      URL.revokeObjectURL(meadowUrl);
-    }
-    meadowUrl = URL.createObjectURL(blob);
-    stage.style.backgroundImage = `url(${meadowUrl})`;
-  });
+    ctx.closePath();
+  };
+
+  const ocean = ctx.createRadialGradient(cx, cy, Math.min(rx, ry), cx, cy, Math.hypot(cx, cy));
+  ocean.addColorStop(0, '#3fc7d6');
+  ocean.addColorStop(0.45, '#1f9fd0');
+  ocean.addColorStop(1, '#155fa8');
+  ctx.fillStyle = ocean;
+  ctx.fillRect(0, 0, width, height);
+
+  // Shimmering light on the water.
+  for (let i = 0; i < 90; i += 1) {
+    const x = random(0, width);
+    const y = random(0, height);
+    const r = random(40, 160);
+    const glint = ctx.createRadialGradient(x, y, 0, x, y, r);
+    glint.addColorStop(0, `rgba(190, 245, 255, ${random(0.05, 0.14)})`);
+    glint.addColorStop(1, 'rgba(190, 245, 255, 0)');
+    ctx.fillStyle = glint;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+
+  // Ripples: short soft curves.
+  ctx.lineCap = 'round';
+  const ripples = Math.round((width * height) / 1400);
+  for (let i = 0; i < ripples; i += 1) {
+    const x = random(0, width);
+    const y = random(0, height);
+    const length = random(14, 40);
+    ctx.strokeStyle = `rgba(225, 250, 255, ${random(0.08, 0.28)})`;
+    ctx.lineWidth = random(1, 2.4);
+    ctx.beginPath();
+    ctx.moveTo(x - length / 2, y);
+    ctx.quadraticCurveTo(x, y - random(3, 7), x + length / 2, y);
+    ctx.stroke();
+  }
+
+  // Shallows: the island's outline grown outward, stacked faint, so the
+  // water brightens to turquoise toward the shore without a hard edge.
+  for (let i = 0; i < 14; i += 1) {
+    ctx.fillStyle = 'rgba(120, 235, 225, 0.07)';
+    islandPath(1.32 - i * 0.022);
+    ctx.fill();
+  }
+
+  // Foam where the water meets the sand.
+  ctx.save();
+  ctx.shadowColor = 'rgba(255, 255, 255, 0.95)';
+  ctx.shadowBlur = 24;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+  islandPath(1.025);
+  ctx.fill();
+  ctx.restore();
+
+  // Wet sand, then dry sand, warmer toward the middle.
+  ctx.fillStyle = '#e2c98f';
+  islandPath(1.0);
+  ctx.fill();
+  const sand = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(rx, ry));
+  sand.addColorStop(0, '#fbe9bd');
+  sand.addColorStop(1, '#f3d99c');
+  ctx.fillStyle = sand;
+  islandPath(0.965);
+  ctx.fill();
+
+  ctx.save();
+  islandPath(0.965);
+  ctx.clip();
+  const grains = Math.round((rx * ry) / 25);
+  for (let i = 0; i < grains; i += 1) {
+    ctx.fillStyle = Math.random() < 0.5 ? 'rgba(190, 150, 90, 0.25)' : 'rgba(255, 255, 255, 0.35)';
+    ctx.fillRect(random(cx - rx * 1.2, cx + rx * 1.2), random(cy - ry * 1.2, cy + ry * 1.2), 1.5, 1.5);
+  }
+  ctx.restore();
+
+  // A green heart in the middle, soft at its edge.
+  for (let i = 0; i < 10; i += 1) {
+    ctx.fillStyle = `rgba(110, 180, 90, ${i === 9 ? 0.9 : 0.08})`;
+    islandPath(0.42 - i * 0.012);
+    ctx.fill();
+  }
+
+  // Palms (seen from above) around the green, starfish and shells on the
+  // beach.
+  for (let i = 0; i < 9; i += 1) {
+    const a = (i / 9) * Math.PI * 2 + random(-0.2, 0.2);
+    const d = random(0.28, 0.5);
+    drawPalm(ctx, cx + Math.cos(a) * rx * d, cy + Math.sin(a) * ry * d, random(55, 85), random(0, Math.PI * 2));
+  }
+  for (let i = 0; i < 7; i += 1) {
+    const a = random(0, Math.PI * 2);
+    const d = random(0.7, 0.88);
+    drawStarfish(ctx, cx + Math.cos(a) * rx * d, cy + Math.sin(a) * ry * d, random(10, 16), random(0, Math.PI));
+  }
+  for (let i = 0; i < 14; i += 1) {
+    const a = random(0, Math.PI * 2);
+    const d = random(0.6, 0.92);
+    ctx.fillStyle = ['#fff6ec', '#ffd9d0', '#f8e3ff'][i % 3];
+    ctx.beginPath();
+    ctx.ellipse(cx + Math.cos(a) * rx * d, cy + Math.sin(a) * ry * d, random(3, 6), random(2, 4), random(0, Math.PI), 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// A palm tree from above: a fan of soft leaves around a round crown, with a
+// shadow on the ground.
+function drawPalm(ctx, x, y, size, turn) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = 'rgba(40, 80, 40, 0.18)';
+  ctx.beginPath();
+  ctx.arc(size * 0.15, size * 0.18, size * 0.9, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.rotate(turn);
+  const leaves = 7;
+  for (let i = 0; i < leaves; i += 1) {
+    ctx.save();
+    ctx.rotate((i / leaves) * Math.PI * 2 + random(-0.15, 0.15));
+    const leaf = ctx.createLinearGradient(0, 0, size, 0);
+    leaf.addColorStop(0, '#3f9a4a');
+    leaf.addColorStop(1, '#7ccc5c');
+    ctx.fillStyle = leaf;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(size * 0.5, -size * 0.28, size, random(-size * 0.08, size * 0.08));
+    ctx.quadraticCurveTo(size * 0.5, size * 0.2, 0, 0);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.fillStyle = '#8a6a3a';
+  ctx.beginPath();
+  ctx.arc(0, 0, size * 0.12, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawStarfish(ctx, x, y, size, turn) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(turn);
+  ctx.fillStyle = Math.random() < 0.5 ? '#ff9a7a' : '#ffb35c';
+  ctx.beginPath();
+  for (let i = 0; i < 10; i += 1) {
+    const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+    const r = i % 2 === 0 ? size : size * 0.42;
+    ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
 }
 
 // Repainting tens of thousands of blades on every resize event while a
-// window is being dragged would stutter, so the field waits until it stops.
-let meadowTimer = null;
+// window is being dragged would stutter, so it waits until resizing stops.
+let backgroundTimer = null;
 
 window.addEventListener('resize', () => {
   resizeStage();
-  clearTimeout(meadowTimer);
-  meadowTimer = setTimeout(() => paintMeadow(stage.width, stage.height), 250);
+  clearTimeout(backgroundTimer);
+  backgroundTimer = setTimeout(paintBackground, 250);
 });
 resizeStage();
-paintMeadow(stage.width, stage.height);
+paintBackground();
 
 video.addEventListener('loadedmetadata', () => {
   sampleCanvas = document.createElement('canvas');

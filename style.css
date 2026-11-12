@@ -210,11 +210,38 @@ body:not(.debug) .debug {
   display: none;
 }
 
-/* Bottom center, clear of the corner markers. */
+/* Bottom center, clear of the corner markers: the island button, then the
+   ladybug just to its right. */
+#backgroundToggle {
+  position: absolute;
+  bottom: 16px;
+  left: calc(50% - 24px);
+  transform: translateX(-50%);
+  z-index: 4;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  opacity: 0.6;
+  transition: opacity 0.2s;
+}
+
+#backgroundToggle:hover {
+  opacity: 1;
+}
+
+#backgroundToggle svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 #debugToggle {
   position: absolute;
   bottom: 16px;
-  left: 50%;
+  left: calc(50% + 24px);
   transform: translateX(-50%);
   z-index: 4;
   width: 32px;
