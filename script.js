@@ -209,9 +209,8 @@ let homography = null;
 // corner of a frame. Detecting all four in a frame gives four (camera
 // position, screen position) correspondences, enough to (re)solve the
 // homography, so calibration stays correct even if the camera or screen
-// moves. Physical tokens placed on the display are still tracked as QR
-// codes (see scanForQRCodes), since those benefit from carrying arbitrary
-// data rather than just a small fixed ID.
+// moves. Physical tokens placed on the display can be QR codes (see
+// scanForQRCodes) or ArUco markers (see trackArucoCharacters).
 const CORNER_MARKERS = [
   { element: document.getElementById('cornerTL'), id: 0 },
   { element: document.getElementById('cornerTR'), id: 1 },
@@ -471,7 +470,9 @@ function tick() {
   if (video.readyState === video.HAVE_ENOUGH_DATA) {
     sampleCtx.drawImage(video, 0, 0, sampleCanvas.width, sampleCanvas.height);
     const frame = sampleCtx.getImageData(0, 0, sampleCanvas.width, sampleCanvas.height);
-    updateHomography(frame);
+    const arMarkers = arDetector.detect(frame);
+    updateHomography(arMarkers);
+    trackArucoCharacters(arMarkers);
 
     // Fire-and-forget: scanForQRCodes() is async, and this loop shouldn't
     // stall waiting on it. Rendering (below) always uses whatever the most
@@ -498,8 +499,7 @@ function tick() {
 // found, (re)solves the homography from their known screen positions and
 // detected camera positions. If any are missing this frame (temporarily
 // occluded, out of view, etc.), the previous homography is kept as-is.
-function updateHomography(frame) {
-  const arMarkers = arDetector.detect(frame);
+function updateHomography(arMarkers) {
   const correspondences = [];
 
   for (const marker of CORNER_MARKERS) {
@@ -527,6 +527,33 @@ function updateHomography(frame) {
 
   homography = computeHomography(correspondences);
   statusEl.textContent = 'Tracking';
+}
+
+// Characters can also be printed ArUco markers from the same dictionary as
+// the corners, which read far more reliably overhead than QR codes. Each
+// marker id stands in for a character's QR text, so everything downstream
+// (portals, names, lands) treats the two the same. Only exact reads count,
+// as with the corners.
+const ARUCO_CHARACTER_IDS = {
+  4: 'object-a',
+  5: 'phone',
+};
+
+function trackArucoCharacters(arMarkers) {
+  const detections = arMarkers
+    .filter((m) => m.hammingDistance === 0 && ARUCO_CHARACTER_IDS[m.id])
+    .map((m) => {
+      const [topLeftCorner, topRightCorner, bottomRightCorner, bottomLeftCorner] = m.corners;
+      return {
+        data: ARUCO_CHARACTER_IDS[m.id],
+        location: { topLeftCorner, topRightCorner, bottomRightCorner, bottomLeftCorner },
+      };
+    })
+    .filter((detection) => isOnMonitor(detection.location));
+  if (detections.length) {
+    updateTrackedTokens(detections);
+    updateCharacterLands();
+  }
 }
 
 function elementCenter(element) {

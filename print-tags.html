@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>character tags</title>
+  <style>
+    /* Print at 100% scale ("Actual size"), not "Fit to page", so each tag
+       comes out exactly 1 inch square. */
+    @page {
+      size: letter;
+      margin: 0.75in;
+    }
+
+    body {
+      margin: 0;
+      background: #fff;
+      color: #000;
+      font: 11pt monospace;
+    }
+
+    .tags {
+      display: flex;
+      gap: 1in;
+    }
+
+    /* The dashed line is where to cut. The white space between it and the
+       marker is the quiet zone the detector needs to find the black border. */
+    .tag {
+      padding: 0.25in;
+      border: 1px dashed #999;
+      text-align: center;
+    }
+
+    .marker {
+      width: 1in;
+      height: 1in;
+    }
+
+    .marker svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .label {
+      margin-top: 0.12in;
+    }
+
+    .note {
+      margin-top: 0.5in;
+      color: #666;
+    }
+
+    @media screen {
+      body {
+        padding: 0.75in;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="tags">
+    <div class="tag">
+      <div class="marker" data-id="4"></div>
+      <div class="label">JuJu (4)</div>
+    </div>
+    <div class="tag">
+      <div class="marker" data-id="5"></div>
+      <div class="label">雨轩 (5)</div>
+    </div>
+  </div>
+  <p class="note">Print at 100% (actual size). Cut along the dashed lines, keeping the white margin around each marker.</p>
+
+  <script src="https://cdn.jsdelivr.net/npm/js-aruco2@2.0.0/src/cv.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/js-aruco2@2.0.0/src/aruco.js"></script>
+  <script>
+    // Same dictionary as the corner markers in script.js; ids 4 and 5 match
+    // ARUCO_CHARACTER_IDS there.
+    const dictionary = new AR.Dictionary('ARUCO_MIP_36h12');
+    for (const marker of document.querySelectorAll('.marker')) {
+      marker.innerHTML = dictionary.generateSVG(Number(marker.dataset.id));
+    }
+  </script>
+</body>
+</html>
