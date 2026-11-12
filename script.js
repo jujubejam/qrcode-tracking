@@ -16,9 +16,7 @@ const HALO_STYLES_BY_DATA = {
 };
 
 // Human-readable names for the same recognized characters, used for the
-// on-screen nameplate, the spoken announcement, and the "X is Y" land
-// readout. Key order matters: it's the order names appear in when several
-// characters share a land ("JuJu and 雨轩 are doing great").
+// on-screen nameplate and the spoken announcements.
 const CHARACTER_NAMES = {
   'object-a': 'JuJu',
   phone: '雨轩',
@@ -32,7 +30,7 @@ function hasCJK(text) {
 // pronounced correctly rather than mangled by an English voice. Consecutive
 // speak() calls are queued by the browser and play back-to-back, which is
 // used to mix a CJK name with an English phrase in a single announcement
-// (see announceLand) without either part being read in the wrong voice.
+// (see speakParts) without either part being read in the wrong voice.
 function speak(text) {
   if (!('speechSynthesis' in window)) {
     return;
@@ -46,9 +44,9 @@ function speak(text) {
 }
 
 // Speaks a sentence assembled from separate parts, merging neighbors of the
-// same script into one utterance so e.g. ["JuJu", "and", "雨轩", "are doing
-// great"] becomes "JuJu and" (English) -> "雨轩" (Chinese) -> "are doing
-// great" (English), each in the right voice with as few pauses as possible.
+// same script into one utterance so e.g. ["JuJu", "and", "雨轩", "are
+// besties"] becomes "JuJu and" (English) -> "雨轩" (Chinese) -> "are besties"
+// (English), each in the right voice with as few pauses as possible.
 function speakParts(parts) {
   const groups = [];
   for (const part of parts) {
@@ -67,11 +65,9 @@ function speakParts(parts) {
 // seen for this long. That's longer than any brief detection flicker (the
 // code dropping out of trackedTokens for just over TOKEN_PERSISTENCE_MS,
 // then reappearing), which would otherwise look identical to leaving and
-// coming back. Two consequences: a character that comes back after this long
-// is announced by name again (re-announcing on every flicker piles up in
-// speechSynthesis's queue and keeps playing after the token is gone), and a
-// character gone this long is no longer in any land (see
-// updateCharacterLands).
+// coming back. A character that comes back after this long is announced by
+// name again (re-announcing on every flicker piles up in speechSynthesis's
+// queue and keeps playing after the token is gone).
 const LEFT_SCREEN_AFTER_MS = 3000;
 const lastSeenAt = new Map();
 
@@ -81,18 +77,6 @@ function announceCharacter(data) {
   const name = CHARACTER_NAMES[data];
   if (name) {
     speak(name);
-  }
-}
-
-// Reads "<name> is <land>" aloud once, the moment a character's land
-// assignment is first set or changes (see updateCharacterLands) — not on
-// every frame it stays on the same land. Split into two utterances so a
-// CJK name and the English land phrase are each spoken in the right voice.
-function announceLand(data, land) {
-  const name = CHARACTER_NAMES[data];
-  if (name) {
-    speak(name);
-    speak(landNamed(land).singular);
   }
 }
 
@@ -219,105 +203,6 @@ const arDetector = new AR.Detector();
 
 for (const marker of CORNER_MARKERS) {
   marker.element.innerHTML = arDictionary.generateSVG(marker.id);
-}
-
-// Three static status QR codes placed on the display itself. Unlike the
-// corner markers (used for calibration) and tracked tokens (physical
-// objects placed on the surface), these are just fixed, labeled codes shown
-// on screen — e.g. for someone to scan directly with a phone.
-const STATUS_MARKERS = [
-  { element: document.getElementById('statusQR1'), data: 'doing great' },
-  { element: document.getElementById('statusQR2'), data: 'alright' },
-  { element: document.getElementById('statusQR3'), data: 'need help' },
-];
-
-for (const marker of STATUS_MARKERS) {
-  const qr = qrcode(0, 'L');
-  qr.addData(marker.data);
-  qr.make();
-  marker.element.innerHTML = qr.createSvgTag(4, 0);
-}
-
-// Each status marker has a square "land" around it (the dashed box drawn in
-// CSS). A recognized character (a token with a portal image) standing in
-// one is considered "on" that land.
-//
-// characterLands holds each character's *current* land: the land it's
-// standing in, or null when it isn't in any — whether it's been moved
-// outside every land (but is still visible to the camera) or taken out of
-// view altogether. Announcements and "who is in this land?" are both driven
-// by it, so a character that's left a land is never reported as still in it.
-// `singular` and `plural` are how each land reads after a name ("JuJu needs
-// help", "JuJu and 雨轩 need help").
-const LANDS = [
-  { element: document.getElementById('landZone1'), name: 'doing great', singular: 'is doing great', plural: 'are doing great' },
-  { element: document.getElementById('landZone2'), name: 'alright', singular: 'is alright', plural: 'are alright' },
-  { element: document.getElementById('landZone3'), name: 'need help', singular: 'needs help', plural: 'need help' },
-];
-
-function landNamed(name) {
-  return LANDS.find((land) => land.name === name);
-}
-
-const characterLands = new Map();
-const characterLandsEl = document.getElementById('characterLands');
-
-function elementRect(element) {
-  const rect = element.getBoundingClientRect();
-  return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
-}
-
-function landContaining(point) {
-  for (const land of LANDS) {
-    const rect = elementRect(land.element);
-    if (point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom) {
-      return land.name;
-    }
-  }
-  return null;
-}
-
-// Moving out of a land has to last this long before the character counts as
-// out of it, so a token resting near a land's edge, jittering back and forth
-// across it, doesn't keep leaving and re-entering (and re-announcing).
-const OUTSIDE_LAND_AFTER_MS = 800;
-const lastInLandAt = new Map();
-
-// Re-evaluates every character's land from where it was last seen:
-//  - Inside a land: that's its land. Announced when it changes (including
-//    entering a land from outside, or from out of view).
-//  - Visible but outside every land: no land, once it's stayed out for
-//    OUTSIDE_LAND_AFTER_MS.
-//  - Not visible at all: no land, once it's been gone LEFT_SCREEN_AFTER_MS.
-// Ending up in no land is silent; the sentence is only for arriving somewhere.
-function updateCharacterLands() {
-  const now = performance.now();
-
-  for (const data of Object.keys(CHARACTER_NAMES)) {
-    const token = trackedTokens.get(data);
-    const land = token && homography
-      ? landContaining(applyHomography(homography, centerOf(token.location)))
-      : null;
-    const current = characterLands.get(data) ?? null;
-
-    if (land) {
-      lastInLandAt.set(data, now);
-      if (land !== current) {
-        characterLands.set(data, land);
-        announceLand(data, land);
-      }
-    } else if (current) {
-      const graceMs = token ? OUTSIDE_LAND_AFTER_MS : LEFT_SCREEN_AFTER_MS;
-      if (now - lastInLandAt.get(data) >= graceMs) {
-        characterLands.set(data, null);
-      }
-    }
-  }
-
-  characterLandsEl.textContent = [...characterLands.entries()]
-    .filter(([, land]) => land)
-    .map(([data, land]) => `${CHARACTER_NAMES[data]} ${landNamed(land).singular}`)
-    .join('  |  ');
 }
 
 function videoConstraints(deviceId) {
@@ -474,7 +359,6 @@ function tick() {
     // stall waiting on it. Rendering (below) always uses whatever the most
     // recently completed scan found.
     scanForQRCodes();
-    detectPointing();
 
     // Capped so a stalled frame (e.g. the tab was hidden) can't jump the
     // animations.
@@ -523,7 +407,7 @@ function updateHomography(arMarkers) {
 // Characters can also be printed ArUco markers from the same dictionary as
 // the corners, which read far more reliably overhead than QR codes. Each
 // marker id stands in for a character's QR text, so everything downstream
-// (portals, names, lands) treats the two the same. Only exact reads count,
+// (halos, names, facing) treats the two the same. Only exact reads count,
 // as with the corners.
 const ARUCO_CHARACTER_IDS = {
   4: 'object-a',
@@ -543,7 +427,6 @@ function trackArucoCharacters(arMarkers) {
     .filter((detection) => isOnMonitor(detection.location));
   if (detections.length) {
     updateTrackedTokens(detections);
-    updateCharacterLands();
   }
 }
 
@@ -558,11 +441,9 @@ function averageOf(points) {
 }
 
 // ---------------------------------------------------------------------------
-// Position and movement: what each character's place on the monitor, and how
-// it's moving relative to the lands and to the other characters, does.
-//  - Into / out of the monitor: the portal pops open, or shrinks closed.
-//  - Toward / away from "need help": a black poisonous aura with pirate flags
-//    gathers while a character approaches, and fades as it walks away.
+// Position and movement: what each character's place on the monitor, and
+// where it faces relative to the other character, does.
+//  - Into / out of the monitor: the halo pops open, or shrinks closed.
 //  - Facing each other (heads pointing at one another): a road opens between
 //    them and a glow builds as they get closer, turning into bestie mode once
 //    they're adjacent. Turning away drains it.
@@ -570,12 +451,6 @@ function averageOf(points) {
 
 // A portal takes 1 / this many seconds to fully open or close.
 const PORTAL_OPEN_PER_SEC = 3;
-
-// How far past the "need help" box (as a fraction of the box's width) the
-// poison starts to reach a character walking toward it.
-const POISON_REACH = 0.8;
-const POISON_RISE_PER_SEC = 0.8;
-const POISON_FADE_PER_SEC = 0.5;
 
 // Distances between characters are measured in code widths, so they mean the
 // same thing however high the camera is. Adjacent means no other token could
@@ -586,9 +461,6 @@ const ADJACENT_CODES = 2;
 const ADJACENT_RELEASE_CODES = 2.4;
 // The bond starts building within this many code widths.
 const BOND_RANGE_CODES = 8;
-// Faster than this (pixels per second) counts as moving toward or away from
-// the "need help" box; slower is detection jitter.
-const TREND_PX_PER_SEC = 40;
 const BOND_RISE_PER_SEC = 1.5;
 // Each character's head has to point within this many degrees of the other's
 // center for them to count as facing; once facing, they can turn a little
@@ -598,7 +470,7 @@ const FACING_RELEASE_DEGREES = 40;
 const FACING_ENDS_AFTER_MS = 500;
 const ROAD_OPEN_PER_SEC = 2.5;
 const BOND_DRAIN_PER_SEC = 0.8;
-// Bestie mode outlasts brief detection dropouts, like OUTSIDE_LAND_AFTER_MS.
+// Bestie mode outlasts brief detection dropouts.
 const BESTIE_ENDS_AFTER_MS = 800;
 
 const characterStates = new Map();
@@ -610,15 +482,6 @@ function approach(value, target, maxStep) {
 
 function clamp01(value) {
   return Math.max(0, Math.min(1, value));
-}
-
-// "toward" when the distance is shrinking faster than `threshold`, "away"
-// when it is growing that fast, otherwise "still" (jitter).
-function trendOf(rate, threshold) {
-  if (rate < -threshold) {
-    return 'toward';
-  }
-  return rate > threshold ? 'away' : 'still';
 }
 
 // Smooths a jittery distance and its rate of change. `track` holds both
@@ -671,56 +534,22 @@ function characterGeometry(location) {
   return { center, portalCenter: center, head, facing, radius, namePosition, codeSize: codeWidth };
 }
 
-function distanceToRect(point, rect) {
-  const dx = Math.max(rect.left - point.x, 0, point.x - rect.right);
-  const dy = Math.max(rect.top - point.y, 0, point.y - rect.bottom);
-  return Math.hypot(dx, dy);
-}
-
 // A character's last geometry is kept after it leaves, so its portal can
 // close where it was.
 function updateCharacters(dt) {
-  const needHelpRect = elementRect(landNamed('need help').element);
-
   for (const data of Object.keys(CHARACTER_NAMES)) {
     const token = homography ? trackedTokens.get(data) : null;
     let state = characterStates.get(data);
     if (!state) {
-      state = { geometry: null, present: false, open: 0, poison: 0, help: { distance: null, rate: 0 }, helpReach: 0 };
+      state = { geometry: null, present: false, open: 0 };
       characterStates.set(data, state);
     }
 
     state.present = !!token;
     state.open = approach(state.open, state.present ? 1 : 0, PORTAL_OPEN_PER_SEC * dt);
-    if (!state.present) {
-      state.help.distance = null;
-      state.poison = approach(state.poison, 0, POISON_FADE_PER_SEC * dt);
-      continue;
+    if (state.present) {
+      state.geometry = characterGeometry(token.location);
     }
-    state.geometry = characterGeometry(token.location);
-    const { center } = state.geometry;
-
-    const reach = (needHelpRect.right - needHelpRect.left) * POISON_REACH;
-    const rawDistance = distanceToRect(center, needHelpRect);
-    trackDistance(state.help, rawDistance, dt);
-    state.helpReach = clamp01(1 - state.help.distance / reach);
-
-    let target = state.poison;
-    if (rawDistance === 0) {
-      target = 1;
-    } else {
-      const trend = trendOf(state.help.rate, TREND_PX_PER_SEC);
-      if (trend === 'toward') {
-        target = Math.max(state.poison, state.helpReach);
-      } else if (trend === 'away') {
-        target = 0;
-      }
-      // Standing still holds the poison, but never more than its reach, so
-      // it's gone once a character is out of range.
-      target = Math.min(target, state.helpReach);
-    }
-    const rate = target > state.poison ? POISON_RISE_PER_SEC : POISON_FADE_PER_SEC;
-    state.poison = approach(state.poison, target, rate * dt);
   }
 }
 
@@ -817,10 +646,6 @@ function renderStage(now) {
       drawCharacter(data, state, t);
     }
   }
-
-  if (fingertip && performance.now() - fingertip.seenAt < POINT_GRACE_MS) {
-    drawFingertip(fingertip);
-  }
 }
 
 function easeOutBack(x) {
@@ -830,11 +655,6 @@ function easeOutBack(x) {
 
 function drawCharacter(data, state, t) {
   const { portalCenter, radius, namePosition } = state.geometry;
-  const poison = state.poison * state.open;
-
-  if (poison > 0.01) {
-    drawPoisonAura(portalCenter, radius, poison, t);
-  }
 
   const haloStyle = HALO_STYLES_BY_DATA[data];
   if (haloStyle) {
@@ -842,10 +662,6 @@ function drawCharacter(data, state, t) {
   }
   if (state.open < 1) {
     drawPortalRing(portalCenter, radius, state.open);
-  }
-
-  if (poison > 0.01) {
-    drawPirateFlags(portalCenter, radius, poison, t);
   }
 
   drawCharacterName(CHARACTER_NAMES[data], namePosition, state.open);
@@ -928,41 +744,6 @@ function drawPortalRing(center, radius, open) {
   stageCtx.beginPath();
   stageCtx.arc(center.x, center.y, radius * (0.5 + open * 0.7), 0, Math.PI * 2);
   stageCtx.stroke();
-  stageCtx.restore();
-}
-
-function drawPoisonAura(center, radius, level, t) {
-  const r = radius * (1.1 + 0.6 * level) * (1 + 0.06 * Math.sin(t * 3));
-  const gradient = stageCtx.createRadialGradient(center.x, center.y, r * 0.2, center.x, center.y, r);
-  gradient.addColorStop(0, `rgba(5, 0, 10, ${0.9 * level})`);
-  gradient.addColorStop(0.55, `rgba(30, 0, 40, ${0.65 * level})`);
-  gradient.addColorStop(0.8, `rgba(40, 90, 20, ${0.3 * level})`);
-  gradient.addColorStop(1, 'rgba(40, 90, 20, 0)');
-
-  stageCtx.save();
-  stageCtx.fillStyle = gradient;
-  stageCtx.beginPath();
-  stageCtx.arc(center.x, center.y, r, 0, Math.PI * 2);
-  stageCtx.fill();
-  stageCtx.restore();
-}
-
-// More flags, bigger, the stronger the poison.
-function drawPirateFlags(center, radius, level, t) {
-  const count = Math.max(1, Math.round(level * 6));
-  const orbit = radius * (1 + 0.4 * level);
-
-  stageCtx.save();
-  stageCtx.globalAlpha = Math.min(1, level * 1.5);
-  stageCtx.font = `${Math.round(22 + 10 * level)}px sans-serif`;
-  stageCtx.textAlign = 'center';
-  stageCtx.textBaseline = 'middle';
-  for (let i = 0; i < count; i += 1) {
-    const angle = t * 0.8 + (i * Math.PI * 2) / count;
-    const x = center.x + Math.cos(angle) * orbit;
-    const y = center.y + Math.sin(angle) * orbit * 0.9 + Math.sin(t * 3 + i) * 4;
-    stageCtx.fillText('🏴‍☠️', x, y);
-  }
   stageCtx.restore();
 }
 
@@ -1260,7 +1041,6 @@ async function scanForQRCodes() {
     latestDetections = results.map(scaleUpToFullRes);
     recordScanResult(latestDetections.length > 0);
     updateTrackedTokens(latestDetections.filter((detection) => isOnMonitor(detection.location)));
-    updateCharacterLands();
   } catch (error) {
     console.error('QR decode failed:', error);
   } finally {
@@ -1299,7 +1079,7 @@ function centerOf(location) {
 // The camera sees the whole table, not just the monitor. A code counts as on
 // the monitor while any part of it is within the outer edges of the corner
 // markers. One entirely past them is dropped before tracking, as if it
-// weren't there: no portal, no name, no land.
+// weren't there: no halo, no name.
 function monitorBounds() {
   const topLeft = CORNER_MARKERS[0].element.getBoundingClientRect();
   const bottomRight = CORNER_MARKERS[2].element.getBoundingClientRect();
@@ -1316,212 +1096,3 @@ function isOnMonitor(location) {
     return x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom;
   });
 }
-
-// ---------------------------------------------------------------------------
-// Hand pointing: pointing at a land with an index finger announces who is in
-// it, e.g. "JuJu is doing great", "no one needs help", "JuJu and 雨轩 are
-// doing great".
-// ---------------------------------------------------------------------------
-
-const MEDIAPIPE_VERSION = '1.1.0';
-const HAND_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
-
-// Hand detection is comparatively expensive, so it runs a few times a
-// second rather than on every frame.
-const HAND_DETECT_INTERVAL_MS = 80;
-// The fingertip has to stay on one land this long before it counts as
-// pointing at it, so a hand sweeping across the display doesn't announce
-// every land it passes over. A brief dropout (a missed frame) doesn't reset
-// the timer.
-const POINT_HOLD_MS = 700;
-const POINT_GRACE_MS = 350;
-const POINT_ANSWER_DISPLAY_MS = 6000;
-
-const handStatusEl = document.getElementById('handStatus');
-const pointingAnswerEl = document.getElementById('pointingAnswer');
-
-let handLandmarker = null;
-let lastHandDetectAt = 0;
-let fingertip = null;
-let pointState = null;
-let pointingAnswerTimer = null;
-
-// MediaPipe hand landmark indices: the wrist is 0, and each finger is
-// [knuckle, middle joint (pip), tip].
-const INDEX_FINGER = [5, 6, 8];
-const OTHER_FINGERS = [[9, 10, 12], [13, 14, 16], [17, 18, 20]];
-const INDEX_TIP = 8;
-
-// A finger counts as extended when its tip is clearly farther from the wrist
-// than its middle joint is, and curled when the tip has folded back closer.
-// Comparing distances from the wrist (rather than looking at up/down) makes
-// this work however the hand is rotated, e.g. seen from above.
-const EXTENDED_RATIO = 1.1;
-const CURLED_RATIO = 0.9;
-
-function fingerReach(points, finger) {
-  const [, pip, tip] = finger;
-  const wrist = points[0];
-  const dist = (i) => Math.hypot(points[i].x - wrist.x, points[i].y - wrist.y);
-  return dist(tip) / dist(pip);
-}
-
-// `points` are the 21 hand landmarks in pixel space. Pointing means the
-// index finger is out while the middle finger is folded away and at least
-// one of the ring/pinky is too (which rules out an open hand, a peace sign
-// and a raised middle finger).
-function isPointingGesture(points) {
-  if (fingerReach(points, INDEX_FINGER) < EXTENDED_RATIO) {
-    return false;
-  }
-
-  const [middle, ...ringAndPinky] = OTHER_FINGERS.map((finger) => fingerReach(points, finger));
-  return middle < CURLED_RATIO && ringAndPinky.some((reach) => reach < CURLED_RATIO);
-}
-
-// Characters currently in `land`, in CHARACTER_NAMES order.
-function namesInLand(land) {
-  return Object.keys(CHARACTER_NAMES)
-    .filter((data) => characterLands.get(data) === land)
-    .map((data) => CHARACTER_NAMES[data]);
-}
-
-// The answer to "who is in this land?" as separate parts, so it can be shown
-// as text and spoken with each part in the right voice (see speakParts).
-function whoIsInParts(land) {
-  const names = namesInLand(land);
-  const { singular, plural } = landNamed(land);
-  if (names.length === 0) {
-    return ['no one', singular];
-  }
-
-  const parts = [];
-  names.forEach((name, i) => {
-    if (i > 0) {
-      parts.push('and');
-    }
-    parts.push(name);
-  });
-  parts.push(names.length === 1 ? singular : plural);
-  return parts;
-}
-
-function announceWhoIsIn(land) {
-  const parts = whoIsInParts(land);
-
-  pointingAnswerEl.textContent = parts.join(' ');
-  clearTimeout(pointingAnswerTimer);
-  pointingAnswerTimer = setTimeout(() => {
-    pointingAnswerEl.textContent = '';
-  }, POINT_ANSWER_DISPLAY_MS);
-
-  speakParts(parts);
-}
-
-// Tracks which land is being pointed at and announces it once the fingertip
-// has rested there for POINT_HOLD_MS. Pointing at a land again (after
-// moving away from it, or to another land) announces again.
-function updatePointState(land, now) {
-  if (land) {
-    if (!pointState || pointState.land !== land) {
-      pointState = { land, since: now, lastSeen: now, announced: false };
-    } else {
-      pointState.lastSeen = now;
-    }
-
-    if (!pointState.announced && now - pointState.since >= POINT_HOLD_MS) {
-      pointState.announced = true;
-      announceWhoIsIn(land);
-    }
-  } else if (pointState && now - pointState.lastSeen > POINT_GRACE_MS) {
-    pointState = null;
-  }
-
-  const active = pointState ? pointState.land : null;
-  for (const l of LANDS) {
-    l.element.classList.toggle('pointed', l.name === active);
-  }
-}
-
-function detectPointing() {
-  if (!handLandmarker || !homography) {
-    return;
-  }
-
-  const now = performance.now();
-  if (now - lastHandDetectAt < HAND_DETECT_INTERVAL_MS) {
-    return;
-  }
-  lastHandDetectAt = now;
-
-  try {
-    const landmarks = handLandmarker.detectForVideo(video, now).landmarks[0];
-    let tip = null;
-    let status = 'none';
-
-    if (landmarks) {
-      // Landmarks are normalized to the frame; scale to the same full-
-      // resolution camera space the homography was built in.
-      const points = landmarks.map((p) => ({ x: p.x * video.videoWidth, y: p.y * video.videoHeight }));
-      status = 'seen (not pointing)';
-
-      if (isPointingGesture(points)) {
-        tip = applyHomography(homography, points[INDEX_TIP]);
-        fingertip = { ...tip, seenAt: now };
-      }
-    }
-
-    const land = tip ? landContaining(tip) : null;
-    updatePointState(land, now);
-
-    if (tip) {
-      status = `pointing at ${land || 'no land'}`;
-    }
-    handStatusEl.textContent = `Hand: ${status}`;
-  } catch (error) {
-    console.error('Hand detection failed:', error);
-    handStatusEl.textContent = 'Hand: unavailable';
-    handLandmarker = null;
-  }
-}
-
-function drawFingertip(point) {
-  stageCtx.save();
-  stageCtx.beginPath();
-  stageCtx.arc(point.x, point.y, 14, 0, Math.PI * 2);
-  stageCtx.fillStyle = '#F5E2BA';
-  stageCtx.fill();
-  stageCtx.lineWidth = 4;
-  stageCtx.strokeStyle = '#000';
-  stageCtx.stroke();
-  stageCtx.restore();
-}
-
-// MediaPipe is loaded on demand (it's an ES module, and not needed until a
-// hand is in view). Failing to load it must never affect the camera or
-// token tracking, so any error is just reported in the status line.
-async function initHandLandmarker() {
-  handStatusEl.textContent = 'Hand: loading…';
-
-  const base = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}`;
-  const { FilesetResolver, HandLandmarker } = await import(`${base}/vision_bundle.mjs`);
-  const fileset = await FilesetResolver.forVisionTasks(`${base}/wasm`);
-
-  const create = (delegate) => HandLandmarker.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: HAND_MODEL_URL, delegate },
-    runningMode: 'VIDEO',
-    numHands: 1,
-  });
-
-  try {
-    handLandmarker = await create('GPU');
-  } catch (gpuError) {
-    handLandmarker = await create('CPU');
-  }
-  handStatusEl.textContent = 'Hand: ready';
-}
-
-initHandLandmarker().catch((error) => {
-  console.error('Hand detection unavailable:', error);
-  handStatusEl.textContent = 'Hand: unavailable';
-});

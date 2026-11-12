@@ -42,7 +42,7 @@ html, body {
   text-shadow: 0 0 4px #000;
 }
 
-/* The three debug readouts below sit to the right of the bottom-left corner
+/* The two debug readouts below sit to the right of the bottom-left corner
    marker (16px margin + 100px marker + 16px gap) so they never draw over
    it: text on top of a marker can stop it being detected. */
 #detectedCodes {
@@ -123,137 +123,15 @@ html, body {
   left: 16px;
 }
 
-/* Three static, labeled QR codes, each in the middle of its own square
-   "land" (see .land-zone), spread out across the display. */
-.status-marker {
-  position: absolute;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  z-index: 3;
-  text-align: center;
-}
-
-.status-marker-1 {
-  left: 12%;
-}
-
-.status-marker-2 {
-  left: 50%;
-}
-
-.status-marker-3 {
-  left: 88%;
-}
-
-.status-marker-qr {
-  width: 110px;
-  height: 110px;
-  margin: 0 auto;
-}
-
-.status-marker-qr svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-.status-marker-label {
-  margin-top: 6px;
-  font: 14px monospace;
-  color: #fff;
-  background: rgba(0, 0, 0, 0.6);
-  padding: 2px 6px;
-  display: inline-block;
-}
-
-/* The square region around each status marker that counts as "on" that
-   land. Script.js reads each zone's actual rendered box (via
-   getBoundingClientRect) to test whether a tracked character is inside it,
-   so this size/position is the single source of truth for both the visual
-   boundary and the hit-test. */
-.land-zone {
-  position: absolute;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  z-index: 2;
-  width: clamp(260px, 38vmin, 460px);
-  height: clamp(260px, 38vmin, 460px);
-  border: 3px dashed rgba(245, 226, 186, 0.8);
-  background: rgba(245, 226, 186, 0.08);
-  box-sizing: border-box;
-}
-
-/* The land a pointing finger has rested on long enough to count. */
-.land-zone.pointed {
-  border-color: #fff;
-  background: rgba(245, 226, 186, 0.28);
-}
-
-.land-zone-1 {
-  left: 12%;
-}
-
-.land-zone-2 {
-  left: 50%;
-}
-
-.land-zone-3 {
-  left: 88%;
-}
-
-#characterLands {
-  position: absolute;
-  top: 16px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 2;
-  margin: 0;
-  font: 14px monospace;
-  color: #F5E2BA;
-  background: rgba(0, 0, 0, 0.6);
-  padding: 4px 10px;
-  white-space: nowrap;
-}
-
-#pointingAnswer {
-  position: absolute;
-  bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 3;
-  margin: 0;
-  font: bold 24px monospace;
-  color: #F5E2BA;
-  text-shadow: 0 0 6px #000, 0 0 6px #000;
-  white-space: nowrap;
-}
-
-#handStatus {
-  position: absolute;
-  bottom: 56px;
-  left: 132px;
-  z-index: 2;
-  margin: 0;
-  font: 14px monospace;
-  color: #ffb3d9;
-}
-
-/* Waiting mode: no player has a token on the monitor. The world dims and a
+/* Waiting mode: no player has a token on the monitor. The stage dims and a
    message pulses; the corner markers stay untouched so calibration keeps
    working. */
-#stage,
-.land-zone,
-.status-marker {
+#stage {
   transition: filter 0.6s, opacity 0.6s;
 }
 
 body.waiting #stage {
   filter: grayscale(0.8) brightness(0.4);
-}
-
-body.waiting .land-zone,
-body.waiting .status-marker {
-  opacity: 0.35;
 }
 
 #waitingMessage {
