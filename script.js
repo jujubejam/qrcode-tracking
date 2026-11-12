@@ -337,6 +337,26 @@ function videoConstraints(deviceId) {
 
 let currentStream;
 
+// The chosen camera (iPhone or webcam) is remembered across reloads, so the
+// page doesn't fall back to whichever camera Safari picks by default.
+const CAMERA_STORAGE_KEY = 'cameraDeviceId';
+
+function savedCameraId() {
+  try {
+    return localStorage.getItem(CAMERA_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveCameraId(deviceId) {
+  try {
+    localStorage.setItem(CAMERA_STORAGE_KEY, deviceId);
+  } catch {
+    // Storage blocked: the choice just won't survive a reload.
+  }
+}
+
 async function startStream(deviceId) {
   if (currentStream) {
     currentStream.getTracks().forEach((track) => track.stop());
@@ -362,10 +382,21 @@ async function populateCameraOptions() {
 }
 
 cameraSelect.addEventListener('change', () => {
+  saveCameraId(cameraSelect.value);
   startStream(cameraSelect.value);
 });
 
-startStream()
+// A webcam plugged in (or an iPhone coming into range) after the page loaded
+// shows up in the list without a reload.
+navigator.mediaDevices.addEventListener('devicechange', () => {
+  if (currentStream) {
+    populateCameraOptions();
+  }
+});
+
+// Falls back to the default camera if the saved one isn't connected.
+startStream(savedCameraId())
+  .catch(() => startStream())
   .then(populateCameraOptions)
   .catch((error) => {
     console.error('Unable to access camera:', error);
