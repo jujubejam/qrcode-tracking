@@ -127,6 +127,7 @@ html, body {
      can find it against a dark background. */
   padding: 14px;
   background: #fff;
+  border-radius: 14px;
   outline: 4px solid transparent;
   box-shadow: 0 0 0 transparent;
   transition: outline-color 0.1s, box-shadow 0.1s;
@@ -181,9 +182,13 @@ body.waiting #stage {
   transform: translate(-50%, -50%);
   z-index: 3;
   margin: 0;
-  font: bold 28px monospace;
-  color: #F5E2BA;
-  text-shadow: 0 0 8px #000, 0 0 8px #000;
+  font: 600 32px 'Fredoka', ui-rounded, system-ui, sans-serif;
+  letter-spacing: 0.02em;
+  color: #fffaf2;
+  text-shadow:
+    0 0 12px rgba(255, 190, 230, 0.9),
+    0 0 28px rgba(170, 220, 255, 0.8),
+    0 0 48px rgba(255, 245, 180, 0.6);
   white-space: nowrap;
   opacity: 0;
   pointer-events: none;

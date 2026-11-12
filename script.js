@@ -16,13 +16,17 @@ window.addEventListener('unhandledrejection', (event) => showError(event.reason?
 
 // Only these specific physical tokens get a halo; any other code is
 // tracked (for calibration/detection purposes) but shows nothing. Each halo
-// is a hologram: its colors shimmer within `spread` degrees of `hue`, so the
-// red one runs from crimson to pink and the white one (barely saturated)
-// takes on a pearly sheen.
+// is a hologram: a soft glow in the character's own color (`glow`, as
+// hue / saturation / lightness), with a shimmer of `sheen` hues drifting
+// through it. JuJu's is red with pink, coral and violet; 雨轩's is pearly
+// white with a pastel rainbow.
 const HALO_STYLES_BY_DATA = {
-  'object-a': { hue: 355, spread: 40, saturation: 95, lightness: 58 },
-  phone: { hue: 200, spread: 300, saturation: 30, lightness: 88 },
+  'object-a': { glow: [352, 95, 62], sheen: [345, 10, 320, 30, 290, 0] },
+  phone: { glow: [210, 40, 96], sheen: [0, 45, 120, 180, 225, 285] },
 };
+
+// Rounded and friendly, for names and labels drawn on the stage.
+const STAGE_FONT = '"Fredoka", ui-rounded, "SF Pro Rounded", system-ui, sans-serif';
 
 // Human-readable names for the same recognized characters, used for the
 // on-screen nameplate and the spoken announcements.
@@ -815,100 +819,95 @@ function easeOutBack(x) {
 
 function drawCharacter(data, state, t) {
   const { portalCenter, radius, namePosition } = state.geometry;
-
-  const haloStyle = HALO_STYLES_BY_DATA[data];
-  if (haloStyle) {
-    drawHologramHalo(portalCenter, radius * Math.max(0, easeOutBack(state.open)), haloStyle, state.open, t);
+  const style = HALO_STYLES_BY_DATA[data];
+  if (style) {
+    drawHologramHalo(portalCenter, radius * Math.max(0, easeOutBack(state.open)), style, state.open, t);
   }
-  if (state.open < 1) {
-    drawPortalRing(portalCenter, radius, state.open);
-  }
-
-  drawCharacterName(CHARACTER_NAMES[data], namePosition, state.open);
+  drawCharacterName(CHARACTER_NAMES[data], namePosition, state.open, style);
 }
 
-function drawCharacterName(name, position, alpha) {
-  stageCtx.save();
-  stageCtx.globalAlpha = alpha;
-  stageCtx.font = 'bold 22px monospace';
-  stageCtx.textAlign = 'center';
-  stageCtx.textBaseline = 'middle';
-  stageCtx.lineWidth = 5;
-  stageCtx.strokeStyle = '#000';
-  stageCtx.strokeText(name, position.x, position.y);
-  stageCtx.fillStyle = '#F5E2BA';
-  stageCtx.fillText(name, position.x, position.y);
-  stageCtx.restore();
+function hsla([h, s, l], a) {
+  return `hsla(${((h % 360) + 360) % 360}, ${s}%, ${l}%, ${a})`;
 }
 
-// A character's own hologram halo around its tag: a soft glow, a turning
-// shimmering rim, and a fainter inner ring turning the other way. Its colors
-// stay within the style's hue range.
-function drawHologramHalo(center, radius, style, alpha, t) {
-  if (radius <= 0) {
+// A round glow that fades smoothly to nothing at its edge.
+function softGlow(x, y, r, color, a) {
+  if (r <= 0 || a <= 0) {
     return;
   }
-  const { hue, spread, saturation, lightness } = style;
-  const color = (offset, a) => `hsla(${(hue + offset + 360) % 360}, ${saturation}%, ${lightness}%, ${a})`;
-  const shimmer = (start, size) => {
-    const gradient = stageCtx.createConicGradient
-      ? stageCtx.createConicGradient(start, center.x, center.y)
-      : stageCtx.createLinearGradient(center.x - size, center.y, center.x + size, center.y);
-    for (let i = 0; i <= 6; i += 1) {
-      // Out and back across the range, so the seam where the gradient
-      // wraps around doesn't show.
-      gradient.addColorStop(i / 6, color(spread * (Math.abs(i - 3) / 3 - 0.5), 1));
-    }
-    return gradient;
-  };
+  const gradient = stageCtx.createRadialGradient(x, y, 0, x, y, r);
+  gradient.addColorStop(0, hsla(color, a));
+  gradient.addColorStop(0.45, hsla(color, a * 0.5));
+  gradient.addColorStop(1, hsla(color, 0));
+  stageCtx.fillStyle = gradient;
+  stageCtx.beginPath();
+  stageCtx.arc(x, y, r, 0, Math.PI * 2);
+  stageCtx.fill();
+}
 
+function drawCharacterName(name, position, alpha, style) {
+  const bob = Math.sin(performance.now() / 600) * 2;
   stageCtx.save();
   stageCtx.globalAlpha = alpha;
+  stageCtx.font = `600 24px ${STAGE_FONT}`;
+  stageCtx.textAlign = 'center';
+  stageCtx.textBaseline = 'middle';
+  stageCtx.shadowColor = style ? hsla(style.glow, 0.95) : 'rgba(255, 255, 255, 0.9)';
+  stageCtx.shadowBlur = 14;
+  stageCtx.fillStyle = '#fffaf2';
+  stageCtx.fillText(name, position.x, position.y + bob);
+  stageCtx.restore();
+}
 
-  const glow = stageCtx.createRadialGradient(center.x, center.y, radius * 0.45, center.x, center.y, radius * 1.4);
-  glow.addColorStop(0, color(0, 0));
-  glow.addColorStop(0.45, color(0, 0.35));
-  glow.addColorStop(1, color(spread / 2, 0));
-  stageCtx.fillStyle = glow;
-  stageCtx.beginPath();
-  stageCtx.arc(center.x, center.y, radius * 1.4, 0, Math.PI * 2);
-  stageCtx.fill();
-
-  const breathe = 0.8 + 0.2 * Math.sin(t * 2.4);
-  stageCtx.strokeStyle = shimmer(t * 0.9, radius);
-  for (const [width, a] of [[0.22, 0.12], [0.1, 0.25], [0.035, 0.8]]) {
-    stageCtx.globalAlpha = alpha * a * breathe;
-    stageCtx.lineWidth = radius * width;
-    stageCtx.beginPath();
-    stageCtx.arc(center.x, center.y, radius, 0, Math.PI * 2);
-    stageCtx.stroke();
+// A character's hologram halo: a soft glow in its own color, rainbow-ish
+// light drifting around inside it, a bright heart, and a few twinkles
+// floating around the edge. Nothing is outlined, so it reads as light rather
+// than a drawn ring.
+function drawHologramHalo(center, radius, style, alpha, t) {
+  if (radius <= 0 || alpha <= 0) {
+    return;
   }
+  const breathe = 0.85 + 0.15 * Math.sin(t * 2.2);
 
-  stageCtx.strokeStyle = shimmer(-t * 1.3, radius * 0.75);
-  stageCtx.globalAlpha = alpha * 0.4 * breathe;
-  stageCtx.lineWidth = radius * 0.02;
-  stageCtx.beginPath();
-  stageCtx.arc(center.x, center.y, radius * 0.75, 0, Math.PI * 2);
-  stageCtx.stroke();
-  stageCtx.restore();
-}
-
-// A ring that spreads out as a portal opens and closes in as it shuts,
-// brightest halfway.
-function drawPortalRing(center, radius, open) {
   stageCtx.save();
-  stageCtx.globalAlpha = Math.sin(open * Math.PI) * 0.9;
-  stageCtx.strokeStyle = '#F5E2BA';
-  stageCtx.lineWidth = 3;
-  stageCtx.beginPath();
-  stageCtx.arc(center.x, center.y, radius * (0.5 + open * 0.7), 0, Math.PI * 2);
-  stageCtx.stroke();
+  softGlow(center.x, center.y, radius * 1.55, style.glow, 0.5 * alpha * breathe);
+
+  // Screen blending makes the overlapping sheen glow like light on light.
+  stageCtx.globalCompositeOperation = 'screen';
+  const count = style.sheen.length;
+  style.sheen.forEach((hue, i) => {
+    const angle = t * 0.7 + (i * Math.PI * 2) / count;
+    const orbit = radius * (0.38 + 0.12 * Math.sin(t * 1.3 + i));
+    const shimmer = 0.6 + 0.4 * Math.sin(t * 2.6 + i * 1.9);
+    softGlow(
+      center.x + Math.cos(angle) * orbit,
+      center.y + Math.sin(angle) * orbit,
+      radius * 0.85,
+      [hue, 95, 72],
+      0.28 * alpha * shimmer,
+    );
+  });
+  softGlow(center.x, center.y, radius * 0.7, [0, 0, 100], 0.22 * alpha * breathe);
+
+  stageCtx.globalCompositeOperation = 'source-over';
+  for (let i = 0; i < 6; i += 1) {
+    const angle = -t * 0.5 + (i * Math.PI * 2) / 6 + Math.sin(t + i) * 0.3;
+    const orbit = radius * (1.05 + 0.12 * Math.sin(t * 1.7 + i * 2.1));
+    const twinkle = 0.5 + 0.5 * Math.sin(t * 4 + i * 1.3);
+    drawTwinkle(
+      center.x + Math.cos(angle) * orbit,
+      center.y + Math.sin(angle) * orbit,
+      (3 + 4 * twinkle) * Math.min(1, radius / 60),
+      [style.sheen[i % count], 90, 85],
+      alpha * (0.35 + 0.65 * twinkle),
+    );
+  }
   stageCtx.restore();
 }
 
-// The bond between two characters: a road from head to head while they face
-// each other, a rainbow glow along it that builds as they get closer, and the
-// holographic bestie aura once they're adjacent.
+// The bond between two characters: a path of light from head to head while
+// they face each other, a rainbow glow along it that builds as they get
+// closer, and the holographic bestie aura once they're adjacent.
 function drawBond(pair, t) {
   const stateA = characterStates.get(pair.a);
   const stateB = characterStates.get(pair.b);
@@ -918,87 +917,32 @@ function drawBond(pair, t) {
   const a = stateA.geometry.portalCenter;
   const b = stateB.geometry.portalCenter;
   const radius = (stateA.geometry.radius + stateB.geometry.radius) / 2;
+  const styleA = HALO_STYLES_BY_DATA[pair.a];
+  const styleB = HALO_STYLES_BY_DATA[pair.b];
 
   if (pair.bestie) {
     drawBestieAura(a, b, radius, pair.hue, t);
     return;
   }
   if (pair.road > 0.01) {
-    drawRoad(stateA.geometry.head, stateB.geometry.head, stateA.geometry.codeSize, pair.road, pair.flow);
+    drawLightPath(stateA.geometry.head, stateB.geometry.head, stateA.geometry.codeSize, styleA, styleB, pair.road, pair.flow, t);
   }
-  if (pair.charge < 0.02) {
-    return;
+  if (pair.charge > 0.02) {
+    // Breathes faster as the bond nears bestie mode.
+    const breathe = 0.65 + 0.35 * Math.sin(t * (1.5 + 4 * pair.charge));
+    drawRainbowRibbon(a, b, radius * 0.9, pair.charge * breathe, pair.hue);
   }
-
-  // Breathes faster as the bond nears bestie mode.
-  const breathe = 0.65 + 0.35 * Math.sin(t * (1.5 + 4 * pair.charge));
-  const strength = pair.charge * breathe;
-  const saturation = 90;
-  const { hue } = pair;
-
-  stageCtx.save();
-  // Additive, so overlapping glows brighten like light rather than paint.
-  stageCtx.globalCompositeOperation = 'lighter';
-  drawGlowBridge(a, b, radius, strength, hue, saturation);
-  drawHalo(a, radius, strength, hue, saturation, t);
-  drawHalo(b, radius, strength, hue + 120, saturation, t);
-  stageCtx.restore();
 }
 
-// A road from one head to the other: a dim band with pale edges and a dashed
-// center line whose dashes travel from both ends toward the middle.
-function drawRoad(a, b, codeSize, open, flow) {
-  if (Math.hypot(b.x - a.x, b.y - a.y) < 1) {
-    return;
-  }
-  const width = codeSize * 0.7;
-  const dash = codeSize * 0.3;
-  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-
+// A soft band between two points, stacked wide-and-faint to narrow-and-bright
+// so it has no hard edge. `paint` is the stroke style for every layer.
+function softBand(a, b, width, paint, strength) {
   stageCtx.save();
-  stageCtx.globalAlpha = open;
-  // Each half grows out from its head toward the middle as the road opens.
-  for (const head of [a, b]) {
-    const end = { x: head.x + (mid.x - head.x) * open, y: head.y + (mid.y - head.y) * open };
-    const halfPath = () => {
-      stageCtx.beginPath();
-      stageCtx.moveTo(head.x, head.y);
-      stageCtx.lineTo(end.x, end.y);
-    };
-
-    halfPath();
-    stageCtx.strokeStyle = 'rgba(245, 226, 186, 0.55)';
-    stageCtx.lineWidth = width + 4;
-    stageCtx.stroke();
-    stageCtx.strokeStyle = '#1c1c1c';
-    stageCtx.lineWidth = width;
-    stageCtx.stroke();
-
-    halfPath();
-    stageCtx.strokeStyle = 'rgba(245, 226, 186, 0.9)';
-    stageCtx.lineWidth = Math.max(2, width * 0.08);
-    stageCtx.setLineDash([dash, dash]);
-    stageCtx.lineDashOffset = -flow * dash * 2;
-    stageCtx.stroke();
-    stageCtx.setLineDash([]);
-  }
-  stageCtx.restore();
-}
-
-// A soft band of light from one portal to the other, its hue running across
-// the spectrum. Several widths stacked thin and faint give it soft edges.
-function drawGlowBridge(a, b, radius, strength, hue, saturation) {
-  const gradient = stageCtx.createLinearGradient(a.x, a.y, b.x, b.y);
-  for (let i = 0; i <= 4; i += 1) {
-    gradient.addColorStop(i / 4, `hsl(${(hue + i * 60) % 360}, ${saturation}%, 70%)`);
-  }
-
-  stageCtx.save();
-  stageCtx.strokeStyle = gradient;
+  stageCtx.strokeStyle = paint;
   stageCtx.lineCap = 'round';
-  for (const [width, alpha] of [[0.9, 0.06], [0.55, 0.1], [0.25, 0.16], [0.08, 0.3]]) {
+  for (const [w, alpha] of [[1, 0.07], [0.65, 0.1], [0.38, 0.15], [0.16, 0.3]]) {
     stageCtx.globalAlpha = alpha * strength;
-    stageCtx.lineWidth = radius * width;
+    stageCtx.lineWidth = width * w;
     stageCtx.beginPath();
     stageCtx.moveTo(a.x, a.y);
     stageCtx.lineTo(b.x, b.y);
@@ -1007,106 +951,137 @@ function drawGlowBridge(a, b, radius, strength, hue, saturation) {
   stageCtx.restore();
 }
 
-// A hologram-like halo around a portal: a soft colored glow, and a thin
-// rainbow rim that slowly turns.
-function drawHalo(center, radius, strength, hue, saturation, t) {
-  const outer = radius * 1.45;
-  const glow = stageCtx.createRadialGradient(center.x, center.y, radius * 0.75, center.x, center.y, outer);
-  glow.addColorStop(0, `hsla(${hue % 360}, ${saturation}%, 70%, 0)`);
-  glow.addColorStop(0.35, `hsla(${hue % 360}, ${saturation}%, 70%, ${0.45 * strength})`);
-  glow.addColorStop(1, `hsla(${(hue + 60) % 360}, ${saturation}%, 70%, 0)`);
-  stageCtx.fillStyle = glow;
-  stageCtx.beginPath();
-  stageCtx.arc(center.x, center.y, outer, 0, Math.PI * 2);
-  stageCtx.fill();
+// While two characters face each other: a glowing path that grows from both
+// heads to meet in the middle, blending from one character's color to the
+// other's, with little motes of rainbow light drifting along it toward the
+// middle.
+function drawLightPath(a, b, codeSize, styleA, styleB, open, flow, t) {
+  const length = Math.hypot(b.x - a.x, b.y - a.y);
+  if (length < 1) {
+    return;
+  }
+  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const toward = (from, amount) => ({ x: from.x + (mid.x - from.x) * amount, y: from.y + (mid.y - from.y) * amount });
+  const width = codeSize * 1.3;
 
-  const rim = rainbowGradient(center.x, center.y, radius, hue, saturation, t);
+  const paint = stageCtx.createLinearGradient(a.x, a.y, b.x, b.y);
+  paint.addColorStop(0, hsla(styleA.glow, 1));
+  paint.addColorStop(0.5, 'hsla(50, 100%, 92%, 1)');
+  paint.addColorStop(1, hsla(styleB.glow, 1));
+
   stageCtx.save();
-  stageCtx.strokeStyle = rim;
-  stageCtx.globalAlpha = 0.55 * strength;
-  stageCtx.lineWidth = radius * 0.06;
-  stageCtx.beginPath();
-  stageCtx.arc(center.x, center.y, radius * 1.02, 0, Math.PI * 2);
-  stageCtx.stroke();
+  stageCtx.globalCompositeOperation = 'screen';
+  for (const head of [a, b]) {
+    softBand(head, toward(head, open), width, paint, open);
+  }
+
+  const motes = Math.max(4, Math.round(length / (codeSize * 0.9)));
+  for (const [head, offset] of [[a, 0], [b, 0.5]]) {
+    for (let i = 0; i < motes; i += 1) {
+      const along = (flow * 0.35 + offset + i / motes) % 1;
+      if (along > open) {
+        continue;
+      }
+      const p = toward(head, along);
+      const sway = Math.sin(t * 2 + i * 1.7) * codeSize * 0.15;
+      const fade = Math.sin(along * Math.PI) * open;
+      softGlow(p.x + sway * (b.y - a.y) / length, p.y - sway * (b.x - a.x) / length, codeSize * 0.22, [(i * 47 + flow * 60) % 360, 95, 78], 0.7 * fade);
+    }
+  }
   stageCtx.restore();
 }
 
-// The spectrum turning around (x, y), starting at `hue`. Conic gradients
-// are missing from older Safari, which gets a straight sweep across instead.
-function rainbowGradient(x, y, size, hue, saturation, t) {
-  const gradient = stageCtx.createConicGradient
-    ? stageCtx.createConicGradient(t * 0.8, x, y)
-    : stageCtx.createLinearGradient(x - size, y, x + size, y);
+// The approach glow: a soft rainbow ribbon between the two halos.
+function drawRainbowRibbon(a, b, width, strength, hue) {
+  const paint = stageCtx.createLinearGradient(a.x, a.y, b.x, b.y);
   for (let i = 0; i <= 6; i += 1) {
-    gradient.addColorStop(i / 6, `hsl(${(hue + i * 60) % 360}, ${saturation}%, 72%)`);
+    paint.addColorStop(i / 6, `hsl(${(hue + i * 60) % 360}, 95%, 75%)`);
   }
-  return gradient;
+  stageCtx.save();
+  stageCtx.globalCompositeOperation = 'screen';
+  softBand(a, b, width, paint, strength);
+  stageCtx.restore();
 }
 
-// The ellipse around two portals that the bestie aura fills.
+// The ellipse around two halos that the bestie aura fills.
 function auraShape(a, b, radius) {
   return {
     x: (a.x + b.x) / 2,
     y: (a.y + b.y) / 2,
-    rx: Math.hypot(b.x - a.x, b.y - a.y) / 2 + radius * 0.95,
-    ry: radius * 1.05,
+    rx: Math.hypot(b.x - a.x, b.y - a.y) / 2 + radius * 1.1,
+    ry: radius * 1.25,
     angle: Math.atan2(b.y - a.y, b.x - a.x),
   };
 }
 
-// The approach glow at full strength, picking up exactly where it left off,
-// inside a soft rainbow ring around both portals with twinkles circling it.
+// Both characters wrapped in one soft rainbow hologram: a pearly cloud, bands
+// of color drifting around inside it, twinkles floating around its edge, and
+// "besties" bobbing above in rainbow letters.
 function drawBestieAura(a, b, radius, hue, t) {
   const { x, y, rx, ry, angle } = auraShape(a, b, radius);
-  const breathe = 0.85 + 0.15 * Math.sin(t * 5.5);
-
-  stageCtx.save();
-  stageCtx.globalCompositeOperation = 'lighter';
-  drawGlowBridge(a, b, radius, breathe, hue, 90);
-  drawHalo(a, radius, breathe, hue, 90, t);
-  drawHalo(b, radius, breathe, hue + 120, 90, t);
-
-  stageCtx.strokeStyle = rainbowGradient(x, y, rx, hue, 90, t);
-  for (const [width, alpha] of [[0.5, 0.08], [0.28, 0.14], [0.12, 0.25], [0.035, 0.7]]) {
-    stageCtx.globalAlpha = alpha * breathe;
-    stageCtx.lineWidth = radius * width;
-    stageCtx.beginPath();
-    stageCtx.ellipse(x, y, rx, ry, angle, 0, Math.PI * 2);
-    stageCtx.stroke();
-  }
-
+  const breathe = 0.85 + 0.15 * Math.sin(t * 3);
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
-  for (let i = 0; i < 16; i += 1) {
-    const around = (i * Math.PI * 2) / 16 + t * 0.6;
-    const twinkle = 0.5 + 0.5 * Math.sin(t * 6 + i * 1.7);
-    const px = Math.cos(around) * rx;
-    const py = Math.sin(around) * ry;
-    stageCtx.globalAlpha = 0.4 + 0.6 * twinkle;
-    stageCtx.fillStyle = `hsl(${(hue + i * 22.5) % 360}, 90%, 82%)`;
-    drawSparkle(x + px * cos - py * sin, y + px * sin + py * cos, 5 + 5 * twinkle);
-  }
+  const onEllipse = (around, scale) => {
+    const px = Math.cos(around) * rx * scale;
+    const py = Math.sin(around) * ry * scale;
+    return { x: x + px * cos - py * sin, y: y + px * sin + py * cos };
+  };
+
+  stageCtx.save();
+  // The cloud: a radial gradient stretched into the ellipse.
+  stageCtx.save();
+  stageCtx.translate(x, y);
+  stageCtx.rotate(angle);
+  stageCtx.scale(rx, ry);
+  const cloud = stageCtx.createRadialGradient(0, 0, 0, 0, 0, 1.2);
+  cloud.addColorStop(0, `hsla(${hue % 360}, 100%, 96%, ${0.5 * breathe})`);
+  cloud.addColorStop(0.55, `hsla(${(hue + 60) % 360}, 95%, 80%, ${0.3 * breathe})`);
+  cloud.addColorStop(1, `hsla(${(hue + 120) % 360}, 95%, 75%, 0)`);
+  stageCtx.fillStyle = cloud;
+  stageCtx.beginPath();
+  stageCtx.arc(0, 0, 1.2, 0, Math.PI * 2);
+  stageCtx.fill();
   stageCtx.restore();
 
-  const labelY = y - radius * 1.25;
-  stageCtx.save();
-  stageCtx.font = 'bold 22px monospace';
+  stageCtx.globalCompositeOperation = 'screen';
+  for (let i = 0; i < 10; i += 1) {
+    const p = onEllipse(t * 0.5 + (i * Math.PI * 2) / 10, 0.7);
+    softGlow(p.x, p.y, radius * 0.9, [hue + i * 36, 95, 72], 0.3 * breathe);
+  }
+  for (const center of [a, b]) {
+    softGlow(center.x, center.y, radius * 0.8, [0, 0, 100], 0.25 * breathe);
+  }
+
+  stageCtx.globalCompositeOperation = 'source-over';
+  for (let i = 0; i < 14; i += 1) {
+    const twinkle = 0.5 + 0.5 * Math.sin(t * 5 + i * 1.7);
+    const p = onEllipse(-t * 0.35 + (i * Math.PI * 2) / 14, 1.05 + 0.08 * Math.sin(t * 2 + i));
+    drawTwinkle(p.x, p.y, 4 + 6 * twinkle, [hue + i * 26, 90, 85], 0.35 + 0.65 * twinkle);
+  }
+
+  const labelY = y - ry * 1.15 + Math.sin(t * 2.4) * 4;
+  stageCtx.font = `700 30px ${STAGE_FONT}`;
   stageCtx.textAlign = 'center';
   stageCtx.textBaseline = 'middle';
-  stageCtx.lineWidth = 5;
-  stageCtx.strokeStyle = '#000';
-  const labelGradient = stageCtx.createLinearGradient(x - 50, labelY, x + 50, labelY);
-  for (let i = 0; i <= 4; i += 1) {
-    labelGradient.addColorStop(i / 4, `hsl(${(hue + i * 60) % 360}, 90%, 75%)`);
+  const label = stageCtx.createLinearGradient(x - 70, labelY, x + 70, labelY);
+  for (let i = 0; i <= 6; i += 1) {
+    label.addColorStop(i / 6, `hsl(${(hue + i * 60) % 360}, 95%, 72%)`);
   }
-  stageCtx.fillStyle = labelGradient;
-  stageCtx.strokeText('besties', x, labelY);
+  stageCtx.shadowColor = 'rgba(255, 255, 255, 0.95)';
+  stageCtx.shadowBlur = 16;
+  stageCtx.fillStyle = label;
   stageCtx.fillText('besties', x, labelY);
   stageCtx.restore();
 }
 
-// A four-pointed twinkle.
-function drawSparkle(x, y, size) {
+// A soft four-pointed twinkle with a glow around it.
+function drawTwinkle(x, y, size, color, alpha) {
+  stageCtx.save();
+  stageCtx.globalAlpha = alpha;
+  stageCtx.shadowColor = hsla(color, 1);
+  stageCtx.shadowBlur = size * 2;
+  stageCtx.fillStyle = hsla([color[0], color[1], 96], 1);
   stageCtx.beginPath();
   stageCtx.moveTo(x, y - size);
   stageCtx.quadraticCurveTo(x, y, x + size, y);
@@ -1114,6 +1089,7 @@ function drawSparkle(x, y, size) {
   stageCtx.quadraticCurveTo(x, y, x - size, y);
   stageCtx.quadraticCurveTo(x, y, x, y - size);
   stageCtx.fill();
+  stageCtx.restore();
 }
 
 // Solves for a homography (a 3x3 projective transform, with h33 fixed to 1)
