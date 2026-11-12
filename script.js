@@ -322,10 +322,85 @@ function resizeStage() {
   stage.height = window.innerHeight;
 }
 
+// A natural grass field, painted once per screen size and shown as the
+// stage's background (the stage itself is cleared every frame): uneven
+// patches of lighter and darker ground, tens of thousands of blades leaning
+// every which way, and a scattering of tiny wildflowers.
+const BLADE_AREA_PX = 45;
+const FLOWER_AREA_PX = 9000;
+let meadowUrl = null;
+
+function paintMeadow(width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  const random = (min, max) => min + Math.random() * (max - min);
+
+  ctx.fillStyle = '#41702c';
+  ctx.fillRect(0, 0, width, height);
+
+  for (let i = 0; i < 70; i += 1) {
+    const x = random(0, width);
+    const y = random(0, height);
+    const r = random(120, 420);
+    const patch = ctx.createRadialGradient(x, y, 0, x, y, r);
+    const color = `${random(75, 115)}, ${random(35, 60)}%, ${random(22, 45)}%`;
+    patch.addColorStop(0, `hsla(${color}, 0.45)`);
+    patch.addColorStop(1, `hsla(${color}, 0)`);
+    ctx.fillStyle = patch;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+
+  ctx.lineCap = 'round';
+  const blades = Math.round((width * height) / BLADE_AREA_PX);
+  for (let i = 0; i < blades; i += 1) {
+    const x = random(0, width);
+    const y = random(0, height);
+    const length = random(7, 20);
+    const lean = random(-0.5, 0.5);
+    ctx.strokeStyle = `hsl(${random(72, 118)}, ${random(35, 65)}%, ${random(18, 50)}%)`;
+    ctx.lineWidth = random(0.8, 1.8);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(x + lean * length * 0.3, y - length * 0.6, x + lean * length, y - length);
+    ctx.stroke();
+  }
+
+  const flowers = Math.round((width * height) / FLOWER_AREA_PX);
+  for (let i = 0; i < flowers; i += 1) {
+    const roll = Math.random();
+    ctx.fillStyle = roll < 0.55 ? '#f4f1e4' : roll < 0.85 ? '#f2d24b' : '#c9a6e8';
+    ctx.globalAlpha = random(0.6, 0.95);
+    ctx.beginPath();
+    ctx.arc(random(0, width), random(0, height), random(1.2, 2.6), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  canvas.toBlob((blob) => {
+    if (!blob) {
+      return;
+    }
+    if (meadowUrl) {
+      URL.revokeObjectURL(meadowUrl);
+    }
+    meadowUrl = URL.createObjectURL(blob);
+    stage.style.backgroundImage = `url(${meadowUrl})`;
+  });
+}
+
+// Repainting tens of thousands of blades on every resize event while a
+// window is being dragged would stutter, so the field waits until it stops.
+let meadowTimer = null;
+
 window.addEventListener('resize', () => {
   resizeStage();
+  clearTimeout(meadowTimer);
+  meadowTimer = setTimeout(() => paintMeadow(stage.width, stage.height), 250);
 });
 resizeStage();
+paintMeadow(stage.width, stage.height);
 
 video.addEventListener('loadedmetadata', () => {
   sampleCanvas = document.createElement('canvas');
