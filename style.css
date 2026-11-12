@@ -21,7 +21,7 @@ html, body {
    don't overlap. */
 #cameraSelect {
   position: absolute;
-  top: 143px;
+  top: 168px;
   left: 16px;
   z-index: 2;
   font: 14px monospace;
@@ -33,7 +33,7 @@ html, body {
 
 #focusStatus {
   position: absolute;
-  top: 175px;
+  top: 200px;
   left: 16px;
   z-index: 2;
   margin: 0;
@@ -44,7 +44,7 @@ html, body {
 
 #status {
   position: absolute;
-  top: 143px;
+  top: 168px;
   right: 16px;
   z-index: 2;
   margin: 0;
@@ -53,12 +53,12 @@ html, body {
 }
 
 /* The three debug readouts below sit to the right of the bottom-left corner
-   marker (16px margin + 75px marker + 16px gap) so they never draw over
+   marker (16px margin + 100px marker + 16px gap) so they never draw over
    it: text on top of a marker can stop it being detected. */
 #detectedCodes {
   position: absolute;
   bottom: 36px;
-  left: 107px;
+  left: 132px;
   z-index: 2;
   margin: 0;
   font: 14px monospace;
@@ -69,7 +69,7 @@ html, body {
 #detectionRate {
   position: absolute;
   bottom: 16px;
-  left: 107px;
+  left: 132px;
   z-index: 2;
   margin: 0;
   font: 14px monospace;
@@ -95,8 +95,8 @@ html, body {
 .corner-marker {
   position: absolute;
   z-index: 2;
-  width: 75px;
-  height: 75px;
+  width: 100px;
+  height: 100px;
   outline: 4px solid transparent;
   box-shadow: 0 0 0 transparent;
   transition: outline-color 0.1s, box-shadow 0.1s;
@@ -241,7 +241,7 @@ html, body {
 #handStatus {
   position: absolute;
   bottom: 56px;
-  left: 107px;
+  left: 132px;
   z-index: 2;
   margin: 0;
   font: 14px monospace;

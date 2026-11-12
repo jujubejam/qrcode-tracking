@@ -520,7 +520,12 @@ function updateHomography(arMarkers) {
   }
 
   if (correspondences.length < CORNER_MARKERS.length) {
-    const seen = `${correspondences.length}/${CORNER_MARKERS.length} corners seen`;
+    // Which markers the detector found at all, and how far each read was
+    // from an exact match (d0 = exact). Nothing listed means the camera can't
+    // make out any marker; listed but not d0 means it sees them but misreads
+    // them (glare, blur, or a mirrored image).
+    const found = arMarkers.map((m) => `${m.id} d${m.hammingDistance}`).join(', ') || 'none';
+    const seen = `${correspondences.length}/${CORNER_MARKERS.length} corners seen, markers: ${found}, ${video.videoWidth}x${video.videoHeight}`;
     statusEl.textContent = homography ? `Tracking (last calibration, ${seen})` : `Calibrating… (${seen})`;
     return;
   }
