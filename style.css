@@ -42,16 +42,6 @@ html, body {
   text-shadow: 0 0 4px #000;
 }
 
-#status {
-  position: absolute;
-  top: 168px;
-  right: 16px;
-  z-index: 2;
-  margin: 0;
-  font: 14px monospace;
-  color: #ffee00;
-}
-
 /* The three debug readouts below sit to the right of the bottom-left corner
    marker (16px margin + 100px marker + 16px gap) so they never draw over
    it: text on top of a marker can stop it being detected. */
@@ -86,7 +76,7 @@ html, body {
   width: 100vw;
   height: 100vh;
   z-index: 1;
-  background: #000 url('worldmap.jpg') center / cover no-repeat;
+  background: #000;
 }
 
 /* Fixed-position ArUco markers the camera uses to continuously (re)compute

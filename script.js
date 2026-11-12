@@ -3,20 +3,16 @@ const cameraSelect = document.getElementById('cameraSelect');
 const focusStatusEl = document.getElementById('focusStatus');
 const stage = document.getElementById('stage');
 const stageCtx = stage.getContext('2d');
-const statusEl = document.getElementById('status');
 const detectedCodesEl = document.getElementById('detectedCodes');
 
-function loadImage(src) {
-  const image = new Image();
-  image.src = src;
-  return image;
-}
-
-// Only these specific physical tokens get a portal; any other code is
-// tracked (for calibration/detection purposes) but shows nothing.
-const PORTAL_IMAGES_BY_DATA = {
-  phone: loadImage('portal_cool.png'),
-  'object-a': loadImage('portal_warm.png'),
+// Only these specific physical tokens get a halo; any other code is
+// tracked (for calibration/detection purposes) but shows nothing. Each halo
+// is a hologram: its colors shimmer within `spread` degrees of `hue`, so the
+// red one runs from crimson to pink and the white one (barely saturated)
+// takes on a pearly sheen.
+const HALO_STYLES_BY_DATA = {
+  'object-a': { hue: 355, spread: 40, saturation: 95, lightness: 58 },
+  phone: { hue: 200, spread: 300, saturation: 30, lightness: 88 },
 };
 
 // Human-readable names for the same recognized characters, used for the
@@ -159,7 +155,7 @@ function recordScanResult(succeeded) {
 
 // Decoded data is matched exactly, so incidental whitespace or casing from
 // however a code was generated (e.g. "Phone " vs "phone") would otherwise
-// silently fail to match anything in PORTAL_IMAGES_BY_DATA.
+// silently fail to match anything in HALO_STYLES_BY_DATA.
 function normalizeData(data) {
   return (data || '').trim().toLowerCase();
 }
@@ -519,19 +515,9 @@ function updateHomography(arMarkers) {
     }
   }
 
-  if (correspondences.length < CORNER_MARKERS.length) {
-    // Which markers the detector found at all, and how far each read was
-    // from an exact match (d0 = exact). Nothing listed means the camera can't
-    // make out any marker; listed but not d0 means it sees them but misreads
-    // them (glare, blur, or a mirrored image).
-    const found = arMarkers.map((m) => `${m.id} d${m.hammingDistance}`).join(', ') || 'none';
-    const seen = `${correspondences.length}/${CORNER_MARKERS.length} corners seen, markers: ${found}, ${video.videoWidth}x${video.videoHeight}`;
-    statusEl.textContent = homography ? `Tracking (last calibration, ${seen})` : `Calibrating… (${seen})`;
-    return;
+  if (correspondences.length === CORNER_MARKERS.length) {
+    homography = computeHomography(correspondences);
   }
-
-  homography = computeHomography(correspondences);
-  statusEl.textContent = 'Tracking';
 }
 
 // Characters can also be printed ArUco markers from the same dictionary as
@@ -577,8 +563,9 @@ function averageOf(points) {
 //  - Into / out of the monitor: the portal pops open, or shrinks closed.
 //  - Toward / away from "need help": a black poisonous aura with pirate flags
 //    gathers while a character approaches, and fades as it walks away.
-//  - Toward / away from each other: a blinking bond builds between two
-//    characters, and turns into bestie mode once they're adjacent.
+//  - Facing each other (heads pointing at one another): a road opens between
+//    them and a glow builds as they get closer, turning into bestie mode once
+//    they're adjacent. Turning away drains it.
 // ---------------------------------------------------------------------------
 
 // A portal takes 1 / this many seconds to fully open or close.
@@ -599,11 +586,17 @@ const ADJACENT_CODES = 2;
 const ADJACENT_RELEASE_CODES = 2.4;
 // The bond starts building within this many code widths.
 const BOND_RANGE_CODES = 8;
-// Faster than this (in code widths, or pixels for the "need help" box, per
-// second) counts as moving toward or away; slower is detection jitter.
-const TREND_CODES_PER_SEC = 0.6;
+// Faster than this (pixels per second) counts as moving toward or away from
+// the "need help" box; slower is detection jitter.
 const TREND_PX_PER_SEC = 40;
 const BOND_RISE_PER_SEC = 1.5;
+// Each character's head has to point within this many degrees of the other's
+// center for them to count as facing; once facing, they can turn a little
+// further before it stops, so jitter at the edge can't flicker the road.
+const FACING_DEGREES = 30;
+const FACING_RELEASE_DEGREES = 40;
+const FACING_ENDS_AFTER_MS = 500;
+const ROAD_OPEN_PER_SEC = 2.5;
 const BOND_DRAIN_PER_SEC = 0.8;
 // Bestie mode outlasts brief detection dropouts, like OUTSIDE_LAND_AFTER_MS.
 const BESTIE_ENDS_AFTER_MS = 800;
@@ -652,30 +645,30 @@ function characterGeometry(location) {
   const bottomLeft = applyHomography(homography, bottomLeftCorner);
   const bottomRight = applyHomography(homography, bottomRightCorner);
 
-  const radius = Math.hypot(topLeft.x - center.x, topLeft.y - center.y) * 1.3 * 2;
+  const radius = Math.hypot(topLeft.x - center.x, topLeft.y - center.y) * 1.6;
 
   // "Up" in the code's own orientation (from its bottom edge toward its
-  // top edge) rather than screen-space up, so the offset stays centered
-  // over the code even when it's rotated rather than drifting sideways.
+  // top edge) rather than screen-space up, so it follows the tag's rotation.
   const codeWidth = Math.hypot(topRight.x - topLeft.x, topRight.y - topLeft.y);
   const codeHeight = Math.hypot(topLeft.x - bottomLeft.x, topLeft.y - bottomLeft.y);
   const upX = (topLeft.x - bottomLeft.x) / codeHeight;
   const upY = (topLeft.y - bottomLeft.y) / codeHeight;
 
-  const offset = codeWidth * 0.5;
-  const portalCenter = {
-    x: (topLeft.x + topRight.x) / 2 + upX * offset,
-    y: (topLeft.y + topRight.y) / 2 + upY * offset,
+  // The head is the tag's bottom edge, where the name is printed on the
+  // paper; a character faces the way its head points.
+  const head = {
+    x: (bottomLeft.x + bottomRight.x) / 2,
+    y: (bottomLeft.y + bottomRight.y) / 2,
   };
+  const facing = { x: -upX, y: -upY };
 
-  // Below the code's own bottom edge (opposite side from the portal, which
-  // floats above its top edge), so the two don't overlap.
+  // Just past the head, like the printed name.
   const namePosition = {
-    x: (bottomLeft.x + bottomRight.x) / 2 - upX * 24,
-    y: (bottomLeft.y + bottomRight.y) / 2 - upY * 24,
+    x: head.x - upX * 24,
+    y: head.y - upY * 24,
   };
 
-  return { center, portalCenter, radius, namePosition, codeSize: codeWidth };
+  return { center, portalCenter: center, head, facing, radius, namePosition, codeSize: codeWidth };
 }
 
 function distanceToRect(point, rect) {
@@ -739,7 +732,7 @@ function updatePairs(now, dt) {
       const key = `${a}|${b}`;
       let pair = pairStates.get(key);
       if (!pair) {
-        pair = { a, b, distance: null, rate: 0, trend: 'still', charge: 0, bestie: false, lastAdjacentAt: -Infinity, hue: 0 };
+        pair = { a, b, distance: null, rate: 0, charge: 0, bestie: false, lastAdjacentAt: -Infinity, facing: false, lastFacingAt: -Infinity, road: 0, hue: 0, flow: 0 };
         pairStates.set(key, pair);
       }
 
@@ -749,19 +742,26 @@ function updatePairs(now, dt) {
       let adjacent = false;
       let closeness = 0;
 
+      let facingNow = false;
       if (together) {
         const { center: ca, codeSize: sa } = stateA.geometry;
         const { center: cb, codeSize: sb } = stateB.geometry;
         trackDistance(pair, Math.hypot(ca.x - cb.x, ca.y - cb.y) / ((sa + sb) / 2), dt);
-        pair.trend = trendOf(pair.rate, TREND_CODES_PER_SEC);
         adjacent = pair.distance < (pair.bestie ? ADJACENT_RELEASE_CODES : ADJACENT_CODES);
         closeness = clamp01(1 - (pair.distance - ADJACENT_CODES) / (BOND_RANGE_CODES - ADJACENT_CODES));
+        const limit = pair.facing ? FACING_RELEASE_DEGREES : FACING_DEGREES;
+        facingNow = isFacing(stateA.geometry, cb, limit) && isFacing(stateB.geometry, ca, limit);
       } else {
         pair.distance = null;
-        pair.trend = 'still';
       }
 
-      if (adjacent) {
+      if (facingNow) {
+        pair.lastFacingAt = now;
+      }
+      pair.facing = facingNow || (together && now - pair.lastFacingAt < FACING_ENDS_AFTER_MS);
+      pair.road = approach(pair.road, pair.facing ? 1 : 0, ROAD_OPEN_PER_SEC * dt);
+
+      if (pair.facing && adjacent) {
         pair.charge = 1;
         pair.lastAdjacentAt = now;
         if (!pair.bestie) {
@@ -769,21 +769,35 @@ function updatePairs(now, dt) {
           speakParts([CHARACTER_NAMES[a], 'and', CHARACTER_NAMES[b], 'are besties']);
         }
       } else {
-        if (pair.trend === 'toward') {
-          pair.charge = approach(pair.charge, Math.max(pair.charge, closeness), BOND_RISE_PER_SEC * dt);
-        } else if (pair.trend === 'away' || !together) {
-          pair.charge = approach(pair.charge, 0, BOND_DRAIN_PER_SEC * dt);
-        }
+        // Facing, the glow follows how close they are; turned away (or one
+        // gone), it drains.
+        const target = pair.facing ? closeness : 0;
+        const rate = target > pair.charge ? BOND_RISE_PER_SEC : BOND_DRAIN_PER_SEC;
+        pair.charge = approach(pair.charge, target, rate * dt);
         if (pair.bestie && now - pair.lastAdjacentAt > BESTIE_ENDS_AFTER_MS) {
           pair.bestie = false;
         }
       }
+      // Moves the road's dashes toward the middle, faster as the glow builds.
+      pair.flow += dt * (0.6 + 1.4 * pair.charge);
 
       // The glow's colors drift faster as the bond nears bestie mode. Kept
       // as a running hue, so changing speed (or turning bestie) never jumps.
       pair.hue = (pair.hue + dt * (40 + 80 * (pair.bestie ? 1 : pair.charge))) % 360;
     }
   }
+}
+
+// Whether a character's head points within `limitDegrees` of `target`.
+function isFacing(geometry, target, limitDegrees) {
+  const dx = target.x - geometry.center.x;
+  const dy = target.y - geometry.center.y;
+  const length = Math.hypot(dx, dy);
+  if (length === 0) {
+    return true;
+  }
+  const cos = (geometry.facing.x * dx + geometry.facing.y * dy) / length;
+  return cos >= Math.cos((limitDegrees * Math.PI) / 180);
 }
 
 function renderStage(now) {
@@ -822,9 +836,9 @@ function drawCharacter(data, state, t) {
     drawPoisonAura(portalCenter, radius, poison, t);
   }
 
-  const portalImage = PORTAL_IMAGES_BY_DATA[data];
-  if (portalImage) {
-    drawPortal(portalImage, portalCenter, radius * Math.max(0, easeOutBack(state.open)), state.open);
+  const haloStyle = HALO_STYLES_BY_DATA[data];
+  if (haloStyle) {
+    drawHologramHalo(portalCenter, radius * Math.max(0, easeOutBack(state.open)), haloStyle, state.open, t);
   }
   if (state.open < 1) {
     drawPortalRing(portalCenter, radius, state.open);
@@ -851,17 +865,56 @@ function drawCharacterName(name, position, alpha) {
   stageCtx.restore();
 }
 
-// Sized bigger than the code itself so it shows through around its edges,
-// rather than a hard-edged shape.
-function drawPortal(image, center, radius, alpha) {
-  if (!image.complete) {
+// A character's own hologram halo around its tag: a soft glow, a turning
+// shimmering rim, and a fainter inner ring turning the other way. Its colors
+// stay within the style's hue range.
+function drawHologramHalo(center, radius, style, alpha, t) {
+  if (radius <= 0) {
     return;
   }
+  const { hue, spread, saturation, lightness } = style;
+  const color = (offset, a) => `hsla(${(hue + offset + 360) % 360}, ${saturation}%, ${lightness}%, ${a})`;
+  const shimmer = (start, size) => {
+    const gradient = stageCtx.createConicGradient
+      ? stageCtx.createConicGradient(start, center.x, center.y)
+      : stageCtx.createLinearGradient(center.x - size, center.y, center.x + size, center.y);
+    for (let i = 0; i <= 6; i += 1) {
+      // Out and back across the range, so the seam where the gradient
+      // wraps around doesn't show.
+      gradient.addColorStop(i / 6, color(spread * (Math.abs(i - 3) / 3 - 0.5), 1));
+    }
+    return gradient;
+  };
 
   stageCtx.save();
+  stageCtx.globalCompositeOperation = 'lighter';
   stageCtx.globalAlpha = alpha;
-  const size = radius * 2;
-  stageCtx.drawImage(image, center.x - radius, center.y - radius, size, size);
+
+  const glow = stageCtx.createRadialGradient(center.x, center.y, radius * 0.45, center.x, center.y, radius * 1.4);
+  glow.addColorStop(0, color(0, 0));
+  glow.addColorStop(0.45, color(0, 0.35));
+  glow.addColorStop(1, color(spread / 2, 0));
+  stageCtx.fillStyle = glow;
+  stageCtx.beginPath();
+  stageCtx.arc(center.x, center.y, radius * 1.4, 0, Math.PI * 2);
+  stageCtx.fill();
+
+  const breathe = 0.8 + 0.2 * Math.sin(t * 2.4);
+  stageCtx.strokeStyle = shimmer(t * 0.9, radius);
+  for (const [width, a] of [[0.22, 0.12], [0.1, 0.25], [0.035, 0.8]]) {
+    stageCtx.globalAlpha = alpha * a * breathe;
+    stageCtx.lineWidth = radius * width;
+    stageCtx.beginPath();
+    stageCtx.arc(center.x, center.y, radius, 0, Math.PI * 2);
+    stageCtx.stroke();
+  }
+
+  stageCtx.strokeStyle = shimmer(-t * 1.3, radius * 0.75);
+  stageCtx.globalAlpha = alpha * 0.4 * breathe;
+  stageCtx.lineWidth = radius * 0.02;
+  stageCtx.beginPath();
+  stageCtx.arc(center.x, center.y, radius * 0.75, 0, Math.PI * 2);
+  stageCtx.stroke();
   stageCtx.restore();
 }
 
@@ -913,9 +966,9 @@ function drawPirateFlags(center, radius, level, t) {
   stageCtx.restore();
 }
 
-// The bond between two characters: a holographic bestie aura around both, a
-// shimmering rainbow glow while they come together, or the same glow losing
-// its color and fading as they part.
+// The bond between two characters: a road from head to head while they face
+// each other, a rainbow glow along it that builds as they get closer, and the
+// holographic bestie aura once they're adjacent.
 function drawBond(pair, t) {
   const stateA = characterStates.get(pair.a);
   const stateB = characterStates.get(pair.b);
@@ -930,16 +983,17 @@ function drawBond(pair, t) {
     drawBestieAura(a, b, radius, pair.hue, t);
     return;
   }
+  if (pair.road > 0.01) {
+    drawRoad(stateA.geometry.head, stateB.geometry.head, stateA.geometry.codeSize, pair.road, pair.flow);
+  }
   if (pair.charge < 0.02) {
     return;
   }
 
-  // Breathes faster as the bond nears bestie mode. Parting drains the color
-  // out.
-  const parting = pair.trend === 'away';
+  // Breathes faster as the bond nears bestie mode.
   const breathe = 0.65 + 0.35 * Math.sin(t * (1.5 + 4 * pair.charge));
   const strength = pair.charge * breathe;
-  const saturation = parting ? 10 : 90;
+  const saturation = 90;
   const { hue } = pair;
 
   stageCtx.save();
@@ -948,6 +1002,46 @@ function drawBond(pair, t) {
   drawGlowBridge(a, b, radius, strength, hue, saturation);
   drawHalo(a, radius, strength, hue, saturation, t);
   drawHalo(b, radius, strength, hue + 120, saturation, t);
+  stageCtx.restore();
+}
+
+// A road from one head to the other: a dim band with pale edges and a dashed
+// center line whose dashes travel from both ends toward the middle.
+function drawRoad(a, b, codeSize, open, flow) {
+  if (Math.hypot(b.x - a.x, b.y - a.y) < 1) {
+    return;
+  }
+  const width = codeSize * 0.7;
+  const dash = codeSize * 0.3;
+  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+
+  stageCtx.save();
+  stageCtx.globalAlpha = open;
+  // Each half grows out from its head toward the middle as the road opens.
+  for (const head of [a, b]) {
+    const end = { x: head.x + (mid.x - head.x) * open, y: head.y + (mid.y - head.y) * open };
+    const halfPath = () => {
+      stageCtx.beginPath();
+      stageCtx.moveTo(head.x, head.y);
+      stageCtx.lineTo(end.x, end.y);
+    };
+
+    halfPath();
+    stageCtx.strokeStyle = 'rgba(245, 226, 186, 0.55)';
+    stageCtx.lineWidth = width + 4;
+    stageCtx.stroke();
+    stageCtx.strokeStyle = '#1c1c1c';
+    stageCtx.lineWidth = width;
+    stageCtx.stroke();
+
+    halfPath();
+    stageCtx.strokeStyle = 'rgba(245, 226, 186, 0.9)';
+    stageCtx.lineWidth = Math.max(2, width * 0.08);
+    stageCtx.setLineDash([dash, dash]);
+    stageCtx.lineDashOffset = -flow * dash * 2;
+    stageCtx.stroke();
+    stageCtx.setLineDash([]);
+  }
   stageCtx.restore();
 }
 
