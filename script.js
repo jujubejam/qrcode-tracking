@@ -1,27 +1,35 @@
 const video = document.getElementById('webcam');
 const cameraSelect = document.getElementById('cameraSelect');
+const focusStatusEl = document.getElementById('focusStatus');
 const stage = document.getElementById('stage');
 const stageCtx = stage.getContext('2d');
-const statusEl = document.getElementById('status');
 const detectedCodesEl = document.getElementById('detectedCodes');
 
-function loadImage(src) {
-  const image = new Image();
-  image.src = src;
-  return image;
+// Script errors show on the page in debug mode, since Safari otherwise only
+// reports them in its developer tools.
+const errorLogEl = document.getElementById('errorLog');
+function showError(message) {
+  errorLogEl.textContent = `Error: ${message}`;
 }
+window.addEventListener('error', (event) => showError(event.message));
+window.addEventListener('unhandledrejection', (event) => showError(event.reason?.message || event.reason));
 
-// Only these specific physical tokens get a portal; any other code is
-// tracked (for calibration/detection purposes) but shows nothing.
-const PORTAL_IMAGES_BY_DATA = {
-  phone: loadImage('portal_cool.png'),
-  'object-a': loadImage('portal_warm.png'),
+// Only these specific physical tokens get a halo; any other code is
+// tracked (for calibration/detection purposes) but shows nothing. Each halo
+// is a hologram: a soft glow in the character's own color (`glow`, as
+// hue / saturation / lightness), with a shimmer of `sheen` hues drifting
+// through it. JuJu's is red with pink, coral and violet; 雨轩's is pearly
+// white with a pastel rainbow.
+const HALO_STYLES_BY_DATA = {
+  'object-a': { glow: [352, 95, 62], sheen: [345, 10, 320, 30, 290, 0] },
+  phone: { glow: [210, 40, 96], sheen: [0, 45, 120, 180, 225, 285] },
 };
 
+// Rounded and friendly, for names and labels drawn on the stage.
+const STAGE_FONT = '"Fredoka", ui-rounded, "SF Pro Rounded", system-ui, sans-serif';
+
 // Human-readable names for the same recognized characters, used for the
-// on-screen nameplate, the spoken announcement, and the "X is Y" land
-// readout. Key order matters: it's the order names appear in when several
-// characters share a land ("JuJu and 雨轩 are doing great").
+// on-screen nameplate and the spoken announcements.
 const CHARACTER_NAMES = {
   'object-a': 'JuJu',
   phone: '雨轩',
@@ -35,7 +43,7 @@ function hasCJK(text) {
 // pronounced correctly rather than mangled by an English voice. Consecutive
 // speak() calls are queued by the browser and play back-to-back, which is
 // used to mix a CJK name with an English phrase in a single announcement
-// (see announceLand) without either part being read in the wrong voice.
+// (see speakParts) without either part being read in the wrong voice.
 function speak(text) {
   if (!('speechSynthesis' in window)) {
     return;
@@ -49,9 +57,9 @@ function speak(text) {
 }
 
 // Speaks a sentence assembled from separate parts, merging neighbors of the
-// same script into one utterance so e.g. ["JuJu", "and", "雨轩", "are doing
-// great"] becomes "JuJu and" (English) -> "雨轩" (Chinese) -> "are doing
-// great" (English), each in the right voice with as few pauses as possible.
+// same script into one utterance so e.g. ["JuJu", "and", "雨轩", "are
+// besties"] becomes "JuJu and" (English) -> "雨轩" (Chinese) -> "are besties"
+// (English), each in the right voice with as few pauses as possible.
 function speakParts(parts) {
   const groups = [];
   for (const part of parts) {
@@ -70,11 +78,9 @@ function speakParts(parts) {
 // seen for this long. That's longer than any brief detection flicker (the
 // code dropping out of trackedTokens for just over TOKEN_PERSISTENCE_MS,
 // then reappearing), which would otherwise look identical to leaving and
-// coming back. Two consequences: a character that comes back after this long
-// is announced by name again (re-announcing on every flicker piles up in
-// speechSynthesis's queue and keeps playing after the token is gone), and a
-// character gone this long is no longer in any land (see
-// updateCharacterLands).
+// coming back. A character that comes back after this long is announced by
+// name again (re-announcing on every flicker piles up in speechSynthesis's
+// queue and keeps playing after the token is gone).
 const LEFT_SCREEN_AFTER_MS = 3000;
 const lastSeenAt = new Map();
 
@@ -84,18 +90,6 @@ function announceCharacter(data) {
   const name = CHARACTER_NAMES[data];
   if (name) {
     speak(name);
-  }
-}
-
-// Reads "<name> is <land>" aloud once, the moment a character's land
-// assignment is first set or changes (see updateCharacterLands) — not on
-// every frame it stays on the same land. Split into two utterances so a
-// CJK name and the English land phrase are each spoken in the right voice.
-function announceLand(data, land) {
-  const name = CHARACTER_NAMES[data];
-  if (name) {
-    speak(name);
-    speak(landNamed(land).singular);
   }
 }
 
@@ -158,7 +152,7 @@ function recordScanResult(succeeded) {
 
 // Decoded data is matched exactly, so incidental whitespace or casing from
 // however a code was generated (e.g. "Phone " vs "phone") would otherwise
-// silently fail to match anything in PORTAL_IMAGES_BY_DATA.
+// silently fail to match anything in HALO_STYLES_BY_DATA.
 function normalizeData(data) {
   return (data || '').trim().toLowerCase();
 }
@@ -208,9 +202,8 @@ let homography = null;
 // corner of a frame. Detecting all four in a frame gives four (camera
 // position, screen position) correspondences, enough to (re)solve the
 // homography, so calibration stays correct even if the camera or screen
-// moves. Physical tokens placed on the display are still tracked as QR
-// codes (see scanForQRCodes), since those benefit from carrying arbitrary
-// data rather than just a small fixed ID.
+// moves. Physical tokens placed on the display can be QR codes (see
+// scanForQRCodes) or ArUco markers (see trackArucoCharacters).
 const CORNER_MARKERS = [
   { element: document.getElementById('cornerTL'), id: 0 },
   { element: document.getElementById('cornerTR'), id: 1 },
@@ -225,207 +218,42 @@ for (const marker of CORNER_MARKERS) {
   marker.element.innerHTML = arDictionary.generateSVG(marker.id);
 }
 
-// Three static status QR codes placed on the display itself. Unlike the
-// corner markers (used for calibration) and tracked tokens (physical
-// objects placed on the surface), these are just fixed, labeled codes shown
-// on screen — e.g. for someone to scan directly with a phone.
-const STATUS_MARKERS = [
-  { element: document.getElementById('statusQR1'), data: 'doing great' },
-  { element: document.getElementById('statusQR2'), data: 'alright' },
-  { element: document.getElementById('statusQR3'), data: 'need help' },
-];
+// Debug tools are hidden unless switched on with the ladybug button or the D
+// key. The choice is remembered across reloads.
+const DEBUG_STORAGE_KEY = 'debug';
+const debugToggle = document.getElementById('debugToggle');
 
-for (const marker of STATUS_MARKERS) {
-  const qr = qrcode(0, 'L');
-  qr.addData(marker.data);
-  qr.make();
-  marker.element.innerHTML = qr.createSvgTag(4, 0);
-}
-
-// Each status marker has a square "land" around it (the dashed box drawn in
-// CSS). A recognized character (a token with a portal image) standing in
-// one is considered "on" that land.
-//
-// characterLands holds each character's *current* land: the land it's
-// standing in, or null when it isn't in any — whether it's been moved
-// outside every land (but is still visible to the camera) or taken out of
-// view altogether. Announcements and "who is in this land?" are both driven
-// by it, so a character that's left a land is never reported as still in it.
-// `singular` and `plural` are how each land reads after a name ("JuJu needs
-// help", "JuJu and 雨轩 need help").
-const LANDS = [
-  { element: document.getElementById('landZone1'), marker: document.querySelector('.status-marker-1'), name: 'doing great', singular: 'is doing great', plural: 'are doing great' },
-  { element: document.getElementById('landZone2'), marker: document.querySelector('.status-marker-2'), name: 'alright', singular: 'is alright', plural: 'are alright' },
-  { element: document.getElementById('landZone3'), marker: document.querySelector('.status-marker-3'), name: 'need help', singular: 'needs help', plural: 'need help' },
-];
-
-function landNamed(name) {
-  return LANDS.find((land) => land.name === name);
-}
-
-const characterLands = new Map();
-const characterLandsEl = document.getElementById('characterLands');
-
-function elementRect(element) {
-  const rect = element.getBoundingClientRect();
-  return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
-}
-
-function landContaining(point) {
-  for (const land of LANDS) {
-    const rect = elementRect(land.element);
-    if (point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom) {
-      return land.name;
-    }
+function setDebug(on) {
+  document.body.classList.toggle('debug', on);
+  debugToggle.setAttribute('aria-pressed', String(on));
+  try {
+    localStorage.setItem(DEBUG_STORAGE_KEY, on ? '1' : '0');
+  } catch {
+    // Storage blocked: it just won't survive a reload.
   }
-  return null;
 }
 
-// Moving out of a land has to last this long before the character counts as
-// out of it, so a token resting near a land's edge, jittering back and forth
-// across it, doesn't keep leaving and re-entering (and re-announcing).
-const OUTSIDE_LAND_AFTER_MS = 800;
-const lastInLandAt = new Map();
+debugToggle.addEventListener('click', () => {
+  setDebug(!document.body.classList.contains('debug'));
+});
 
-// Re-evaluates every character's land from where it was last seen:
-//  - Inside a land: that's its land. Announced when it changes (including
-//    entering a land from outside, or from out of view).
-//  - Visible but outside every land: no land, once it's stayed out for
-//    OUTSIDE_LAND_AFTER_MS.
-//  - Not visible at all: no land, once it's been gone LEFT_SCREEN_AFTER_MS.
-// Ending up in no land is silent; the sentence is only for arriving somewhere.
-function updateCharacterLands() {
-  const now = performance.now();
-
-  for (const data of Object.keys(CHARACTER_NAMES)) {
-    const token = trackedTokens.get(data);
-    const land = token && homography
-      ? landContaining(applyHomography(homography, centerOf(token.location)))
-      : null;
-    const current = characterLands.get(data) ?? null;
-
-    if (land) {
-      lastInLandAt.set(data, now);
-      if (land !== current) {
-        characterLands.set(data, land);
-        announceLand(data, land);
-      }
-    } else if (current) {
-      const graceMs = token ? OUTSIDE_LAND_AFTER_MS : LEFT_SCREEN_AFTER_MS;
-      if (now - lastInLandAt.get(data) >= graceMs) {
-        characterLands.set(data, null);
-      }
-    }
+window.addEventListener('keydown', (event) => {
+  if (event.metaKey || event.ctrlKey || event.altKey || event.target.tagName === 'SELECT') {
+    return;
   }
-
-  characterLandsEl.textContent = [...characterLands.entries()]
-    .filter(([, land]) => land)
-    .map(([data, land]) => `${CHARACTER_NAMES[data]} ${landNamed(land).singular}`)
-    .join('  |  ');
-}
-
-// ---------------------------------------------------------------------------
-// Treadmill: the world (map and lands) is bigger than the screen. A character
-// standing near any edge of the screen scrolls the world under it, revealing
-// what was hidden past that edge, the way a treadmill moves the ground under
-// someone walking in place. The characters themselves are physical tokens, so
-// they never move on screen; only the world does.
-// ---------------------------------------------------------------------------
-
-// Lands sit this many screen widths apart, so only one is in full view at a
-// time and the others are hidden off to the sides. The world is exactly wide
-// enough to center each land on screen; its height follows the map's own
-// proportions. Scrolling stops at the world's edges.
-const LAND_SPACING_SCREENS = 0.75;
-// worldmap.jpg is 2560x1707.
-const MAP_ASPECT = 1707 / 2560;
-// How far in from each edge (as a fraction of the screen's width or height) a
-// character starts pushing the world, and how fast the world moves when a
-// character is right at the edge. Deeper into the edge zone scrolls faster.
-const EDGE_ZONE_FRACTION = 0.2;
-const MAX_SCROLL_PX_PER_SEC = 350;
-
-// The world point shown at the screen's top-left corner. Starts vertically
-// centered, with the lands (which sit on the map's middle line) mid-screen.
-const worldScroll = { x: 0, y: 0 };
-
-function worldSize() {
-  const width = window.innerWidth * (1 + (LANDS.length - 1) * LAND_SPACING_SCREENS);
-  return { width, height: Math.max(window.innerHeight, width * MAP_ASPECT) };
-}
-
-function clampWorldScroll() {
-  const { width, height } = worldSize();
-  worldScroll.x = Math.max(0, Math.min(width - window.innerWidth, worldScroll.x));
-  worldScroll.y = Math.max(0, Math.min(height - window.innerHeight, worldScroll.y));
-}
-
-function landWorldPosition(index) {
-  return {
-    x: window.innerWidth * (0.5 + index * LAND_SPACING_SCREENS),
-    y: worldSize().height / 2,
-  };
-}
-
-// -1 (fully in the near edge zone) to 1 (fully in the far one), 0 elsewhere,
-// along one axis of a screen `length` long.
-function edgePush(position, length) {
-  const zone = length * EDGE_ZONE_FRACTION;
-  if (position < zone) {
-    return -Math.min(1, (zone - position) / zone);
+  const key = event.key.toLowerCase();
+  if (key === 'd') {
+    setDebug(!document.body.classList.contains('debug'));
+  } else if (key === 'b') {
+    nextBackground();
   }
-  if (position > length - zone) {
-    return Math.min(1, (position - (length - zone)) / zone);
-  }
-  return 0;
+});
+
+try {
+  setDebug(localStorage.getItem(DEBUG_STORAGE_KEY) === '1');
+} catch {
+  setDebug(false);
 }
-
-// Moving the land boxes themselves (rather than only redrawing them) keeps
-// each one's rendered box the single source of truth for its hit-test, so
-// landContaining and pointing need no changes.
-function layoutWorld() {
-  LANDS.forEach((land, index) => {
-    const { x, y } = landWorldPosition(index);
-    for (const element of [land.element, land.marker]) {
-      element.style.left = `${x - worldScroll.x}px`;
-      element.style.top = `${y - worldScroll.y}px`;
-    }
-  });
-  stage.style.backgroundSize = `${worldSize().width}px auto`;
-  stage.style.backgroundPosition = `${-worldScroll.x}px ${-worldScroll.y}px`;
-}
-
-function edgePushAt(point) {
-  return { x: edgePush(point.x, window.innerWidth), y: edgePush(point.y, window.innerHeight) };
-}
-
-// Characters at opposite edges cancel each other out. Returns how far the
-// world actually moved, which is zero at the world's edges even while a
-// character is pushing.
-function updateTreadmill(dt) {
-  const push = { x: 0, y: 0 };
-  if (homography) {
-    for (const data of Object.keys(CHARACTER_NAMES)) {
-      const token = trackedTokens.get(data);
-      if (token) {
-        const characterPush = edgePushAt(applyHomography(homography, centerOf(token.location)));
-        push.x += characterPush.x;
-        push.y += characterPush.y;
-      }
-    }
-  }
-
-  const before = { ...worldScroll };
-  const step = MAX_SCROLL_PX_PER_SEC * dt;
-  worldScroll.x += Math.max(-1, Math.min(1, push.x)) * step;
-  worldScroll.y += Math.max(-1, Math.min(1, push.y)) * step;
-  clampWorldScroll();
-  layoutWorld();
-  return { x: worldScroll.x - before.x, y: worldScroll.y - before.y };
-}
-
-worldScroll.y = (worldSize().height - window.innerHeight) / 2;
-layoutWorld();
 
 function videoConstraints(deviceId) {
   return {
@@ -440,6 +268,26 @@ function videoConstraints(deviceId) {
 
 let currentStream;
 
+// The chosen camera (iPhone or webcam) is remembered across reloads, so the
+// page doesn't fall back to whichever camera Safari picks by default.
+const CAMERA_STORAGE_KEY = 'cameraDeviceId';
+
+function savedCameraId() {
+  try {
+    return localStorage.getItem(CAMERA_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveCameraId(deviceId) {
+  try {
+    localStorage.setItem(CAMERA_STORAGE_KEY, deviceId);
+  } catch {
+    // Storage blocked: the choice just won't survive a reload.
+  }
+}
+
 async function startStream(deviceId) {
   if (currentStream) {
     currentStream.getTracks().forEach((track) => track.stop());
@@ -447,6 +295,40 @@ async function startStream(deviceId) {
 
   currentStream = await navigator.mediaDevices.getUserMedia(videoConstraints(deviceId));
   video.srcObject = currentStream;
+  lockFocus(currentStream.getVideoTracks()[0]);
+}
+
+// A webcam that keeps refocusing blurs the corner markers every time it
+// hunts. Where the browser exposes focus control, let the camera focus once
+// on the screen, then hold that focus. Many browsers (Safari on a Mac
+// included) don't expose it, and the readout says so.
+const FOCUS_SETTLE_MS = 2500;
+
+async function lockFocus(track) {
+  const modes = track?.getCapabilities?.().focusMode || [];
+  if (modes.includes('manual')) {
+    focusStatusEl.textContent = 'focus: settling…';
+    await new Promise((resolve) => setTimeout(resolve, FOCUS_SETTLE_MS));
+    if (track.readyState !== 'live') {
+      return;
+    }
+    try {
+      await track.applyConstraints({ advanced: [{ focusMode: 'manual' }] });
+      focusStatusEl.textContent = 'focus: locked';
+      return;
+    } catch (error) {
+      console.warn('Unable to lock focus:', error);
+    }
+  } else if (modes.includes('single-shot')) {
+    try {
+      await track.applyConstraints({ advanced: [{ focusMode: 'single-shot' }] });
+      focusStatusEl.textContent = 'focus: locked';
+      return;
+    } catch (error) {
+      console.warn('Unable to lock focus:', error);
+    }
+  }
+  focusStatusEl.textContent = 'focus: auto (browser has no focus control)';
 }
 
 async function populateCameraOptions() {
@@ -465,13 +347,25 @@ async function populateCameraOptions() {
 }
 
 cameraSelect.addEventListener('change', () => {
+  saveCameraId(cameraSelect.value);
   startStream(cameraSelect.value);
 });
 
-startStream()
+// A webcam plugged in (or an iPhone coming into range) after the page loaded
+// shows up in the list without a reload.
+navigator.mediaDevices.addEventListener('devicechange', () => {
+  if (currentStream) {
+    populateCameraOptions();
+  }
+});
+
+// Falls back to the default camera if the saved one isn't connected.
+startStream(savedCameraId())
+  .catch(() => startStream())
   .then(populateCameraOptions)
   .catch((error) => {
     console.error('Unable to access camera:', error);
+    showError(`camera: ${error.message || error}`);
   });
 
 function resizeStage() {
@@ -479,12 +373,298 @@ function resizeStage() {
   stage.height = window.innerHeight;
 }
 
+// Backgrounds are painted once per screen size onto an offscreen canvas and
+// shown as the stage's CSS background (the stage itself is cleared every
+// frame). The B key or the island button switches between them, and the
+// choice is remembered across reloads.
+const BACKGROUNDS = [
+  { name: 'meadow', paint: paintMeadow },
+  { name: 'island', paint: paintIsland },
+];
+const BACKGROUND_STORAGE_KEY = 'background';
+let backgroundIndex = 0;
+let backgroundUrl = null;
+
+try {
+  const saved = BACKGROUNDS.findIndex((background) => background.name === localStorage.getItem(BACKGROUND_STORAGE_KEY));
+  backgroundIndex = Math.max(0, saved);
+} catch {
+  // Storage blocked: start on the first background.
+}
+
+function random(min, max) {
+  return min + Math.random() * (max - min);
+}
+
+function paintBackground() {
+  const { width, height } = stage;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  BACKGROUNDS[backgroundIndex].paint(canvas.getContext('2d'), width, height);
+
+  canvas.toBlob((blob) => {
+    if (!blob) {
+      return;
+    }
+    if (backgroundUrl) {
+      URL.revokeObjectURL(backgroundUrl);
+    }
+    backgroundUrl = URL.createObjectURL(blob);
+    stage.style.backgroundImage = `url(${backgroundUrl})`;
+  });
+}
+
+function nextBackground() {
+  backgroundIndex = (backgroundIndex + 1) % BACKGROUNDS.length;
+  try {
+    localStorage.setItem(BACKGROUND_STORAGE_KEY, BACKGROUNDS[backgroundIndex].name);
+  } catch {
+    // Storage blocked: it just won't survive a reload.
+  }
+  paintBackground();
+}
+
+document.getElementById('backgroundToggle').addEventListener('click', nextBackground);
+
+// A natural grass field: uneven patches of lighter and darker ground, tens of
+// thousands of blades leaning every which way, and a scattering of tiny
+// wildflowers.
+const BLADE_AREA_PX = 45;
+const FLOWER_AREA_PX = 9000;
+
+function paintMeadow(ctx, width, height) {
+
+  ctx.fillStyle = '#6fa64c';
+  ctx.fillRect(0, 0, width, height);
+
+  for (let i = 0; i < 70; i += 1) {
+    const x = random(0, width);
+    const y = random(0, height);
+    const r = random(120, 420);
+    const patch = ctx.createRadialGradient(x, y, 0, x, y, r);
+    const color = `${random(78, 112)}, ${random(40, 60)}%, ${random(42, 62)}%`;
+    patch.addColorStop(0, `hsla(${color}, 0.45)`);
+    patch.addColorStop(1, `hsla(${color}, 0)`);
+    ctx.fillStyle = patch;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+
+  ctx.lineCap = 'round';
+  const blades = Math.round((width * height) / BLADE_AREA_PX);
+  for (let i = 0; i < blades; i += 1) {
+    const x = random(0, width);
+    const y = random(0, height);
+    const length = random(7, 20);
+    const lean = random(-0.5, 0.5);
+    ctx.strokeStyle = `hsl(${random(75, 115)}, ${random(40, 65)}%, ${random(34, 66)}%)`;
+    ctx.lineWidth = random(0.8, 1.8);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(x + lean * length * 0.3, y - length * 0.6, x + lean * length, y - length);
+    ctx.stroke();
+  }
+
+  const flowers = Math.round((width * height) / FLOWER_AREA_PX);
+  for (let i = 0; i < flowers; i += 1) {
+    const roll = Math.random();
+    ctx.fillStyle = roll < 0.55 ? '#f4f1e4' : roll < 0.85 ? '#f2d24b' : '#c9a6e8';
+    ctx.globalAlpha = random(0.6, 0.95);
+    ctx.beginPath();
+    ctx.arc(random(0, width), random(0, height), random(1.2, 2.6), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// A sandy island seen from above in a blue ocean: deep water at the screen's
+// edges turning turquoise in the shallows, soft ripples, a ring of foam, a
+// sandy beach with a few starfish and shells, and a green heart with palm
+// trees. The island fills most of the screen, so the tags sit on sand.
+function paintIsland(ctx, width, height) {
+  const cx = width / 2;
+  const cy = height / 2;
+  const rx = width * 0.36;
+  const ry = height * 0.36;
+  const phases = [random(0, 6), random(0, 6), random(0, 6)];
+  // The island's wobbly outline, `scale` times its size.
+  const islandPath = (scale) => {
+    ctx.beginPath();
+    for (let i = 0; i <= 120; i += 1) {
+      const a = (i / 120) * Math.PI * 2;
+      const r = scale * (1 + 0.07 * Math.sin(3 * a + phases[0]) + 0.05 * Math.sin(5 * a + phases[1]) + 0.025 * Math.sin(9 * a + phases[2]));
+      const x = cx + Math.cos(a) * rx * r;
+      const y = cy + Math.sin(a) * ry * r;
+      if (i === 0) {
+        ctx.moveTo(x, y);
+      } else {
+        ctx.lineTo(x, y);
+      }
+    }
+    ctx.closePath();
+  };
+
+  const ocean = ctx.createRadialGradient(cx, cy, Math.min(rx, ry), cx, cy, Math.hypot(cx, cy));
+  ocean.addColorStop(0, '#3fc7d6');
+  ocean.addColorStop(0.45, '#1f9fd0');
+  ocean.addColorStop(1, '#155fa8');
+  ctx.fillStyle = ocean;
+  ctx.fillRect(0, 0, width, height);
+
+  // Shimmering light on the water.
+  for (let i = 0; i < 90; i += 1) {
+    const x = random(0, width);
+    const y = random(0, height);
+    const r = random(40, 160);
+    const glint = ctx.createRadialGradient(x, y, 0, x, y, r);
+    glint.addColorStop(0, `rgba(190, 245, 255, ${random(0.05, 0.14)})`);
+    glint.addColorStop(1, 'rgba(190, 245, 255, 0)');
+    ctx.fillStyle = glint;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+
+  // Ripples: short soft curves.
+  ctx.lineCap = 'round';
+  const ripples = Math.round((width * height) / 1400);
+  for (let i = 0; i < ripples; i += 1) {
+    const x = random(0, width);
+    const y = random(0, height);
+    const length = random(14, 40);
+    ctx.strokeStyle = `rgba(225, 250, 255, ${random(0.08, 0.28)})`;
+    ctx.lineWidth = random(1, 2.4);
+    ctx.beginPath();
+    ctx.moveTo(x - length / 2, y);
+    ctx.quadraticCurveTo(x, y - random(3, 7), x + length / 2, y);
+    ctx.stroke();
+  }
+
+  // Shallows: the island's outline grown outward, stacked faint, so the
+  // water brightens to turquoise toward the shore without a hard edge.
+  for (let i = 0; i < 14; i += 1) {
+    ctx.fillStyle = 'rgba(120, 235, 225, 0.07)';
+    islandPath(1.32 - i * 0.022);
+    ctx.fill();
+  }
+
+  // Foam where the water meets the sand.
+  ctx.save();
+  ctx.shadowColor = 'rgba(255, 255, 255, 0.95)';
+  ctx.shadowBlur = 24;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+  islandPath(1.025);
+  ctx.fill();
+  ctx.restore();
+
+  // Wet sand, then dry sand, warmer toward the middle.
+  ctx.fillStyle = '#e2c98f';
+  islandPath(1.0);
+  ctx.fill();
+  const sand = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(rx, ry));
+  sand.addColorStop(0, '#fbe9bd');
+  sand.addColorStop(1, '#f3d99c');
+  ctx.fillStyle = sand;
+  islandPath(0.965);
+  ctx.fill();
+
+  ctx.save();
+  islandPath(0.965);
+  ctx.clip();
+  const grains = Math.round((rx * ry) / 25);
+  for (let i = 0; i < grains; i += 1) {
+    ctx.fillStyle = Math.random() < 0.5 ? 'rgba(190, 150, 90, 0.25)' : 'rgba(255, 255, 255, 0.35)';
+    ctx.fillRect(random(cx - rx * 1.2, cx + rx * 1.2), random(cy - ry * 1.2, cy + ry * 1.2), 1.5, 1.5);
+  }
+  ctx.restore();
+
+  // A green heart in the middle, soft at its edge.
+  for (let i = 0; i < 10; i += 1) {
+    ctx.fillStyle = `rgba(110, 180, 90, ${i === 9 ? 0.9 : 0.08})`;
+    islandPath(0.42 - i * 0.012);
+    ctx.fill();
+  }
+
+  // Palms (seen from above) around the green, starfish and shells on the
+  // beach.
+  for (let i = 0; i < 9; i += 1) {
+    const a = (i / 9) * Math.PI * 2 + random(-0.2, 0.2);
+    const d = random(0.28, 0.5);
+    drawPalm(ctx, cx + Math.cos(a) * rx * d, cy + Math.sin(a) * ry * d, random(55, 85), random(0, Math.PI * 2));
+  }
+  for (let i = 0; i < 7; i += 1) {
+    const a = random(0, Math.PI * 2);
+    const d = random(0.7, 0.88);
+    drawStarfish(ctx, cx + Math.cos(a) * rx * d, cy + Math.sin(a) * ry * d, random(10, 16), random(0, Math.PI));
+  }
+  for (let i = 0; i < 14; i += 1) {
+    const a = random(0, Math.PI * 2);
+    const d = random(0.6, 0.92);
+    ctx.fillStyle = ['#fff6ec', '#ffd9d0', '#f8e3ff'][i % 3];
+    ctx.beginPath();
+    ctx.ellipse(cx + Math.cos(a) * rx * d, cy + Math.sin(a) * ry * d, random(3, 6), random(2, 4), random(0, Math.PI), 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// A palm tree from above: a fan of soft leaves around a round crown, with a
+// shadow on the ground.
+function drawPalm(ctx, x, y, size, turn) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = 'rgba(40, 80, 40, 0.18)';
+  ctx.beginPath();
+  ctx.arc(size * 0.15, size * 0.18, size * 0.9, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.rotate(turn);
+  const leaves = 7;
+  for (let i = 0; i < leaves; i += 1) {
+    ctx.save();
+    ctx.rotate((i / leaves) * Math.PI * 2 + random(-0.15, 0.15));
+    const leaf = ctx.createLinearGradient(0, 0, size, 0);
+    leaf.addColorStop(0, '#3f9a4a');
+    leaf.addColorStop(1, '#7ccc5c');
+    ctx.fillStyle = leaf;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(size * 0.5, -size * 0.28, size, random(-size * 0.08, size * 0.08));
+    ctx.quadraticCurveTo(size * 0.5, size * 0.2, 0, 0);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.fillStyle = '#8a6a3a';
+  ctx.beginPath();
+  ctx.arc(0, 0, size * 0.12, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawStarfish(ctx, x, y, size, turn) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(turn);
+  ctx.fillStyle = Math.random() < 0.5 ? '#ff9a7a' : '#ffb35c';
+  ctx.beginPath();
+  for (let i = 0; i < 10; i += 1) {
+    const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+    const r = i % 2 === 0 ? size : size * 0.42;
+    ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+// Repainting tens of thousands of blades on every resize event while a
+// window is being dragged would stutter, so it waits until resizing stops.
+let backgroundTimer = null;
+
 window.addEventListener('resize', () => {
   resizeStage();
-  clampWorldScroll();
-  layoutWorld();
+  clearTimeout(backgroundTimer);
+  backgroundTimer = setTimeout(paintBackground, 250);
 });
 resizeStage();
+paintBackground();
 
 video.addEventListener('loadedmetadata', () => {
   sampleCanvas = document.createElement('canvas');
@@ -510,22 +690,25 @@ function tick() {
   if (video.readyState === video.HAVE_ENOUGH_DATA) {
     sampleCtx.drawImage(video, 0, 0, sampleCanvas.width, sampleCanvas.height);
     const frame = sampleCtx.getImageData(0, 0, sampleCanvas.width, sampleCanvas.height);
-    updateHomography(frame);
+    const arMarkers = arDetector.detect(frame);
+    updateHomography(arMarkers);
+    trackArucoCharacters(arMarkers);
+    if (document.body.classList.contains('debug')) {
+      drawCameraPreview(arMarkers);
+    }
 
     // Fire-and-forget: scanForQRCodes() is async, and this loop shouldn't
     // stall waiting on it. Rendering (below) always uses whatever the most
     // recently completed scan found.
     scanForQRCodes();
-    detectPointing();
 
     // Capped so a stalled frame (e.g. the tab was hidden) can't jump the
-    // world or the animations.
+    // animations.
     const now = performance.now();
     const dt = lastFrameAt === null ? 0 : Math.min(0.1, (now - lastFrameAt) / 1000);
     lastFrameAt = now;
 
-    const scrolled = updateTreadmill(dt);
-    updateCharacters(dt, scrolled);
+    updateCharacters(dt);
     updatePairs(now, dt);
     document.body.classList.toggle('waiting', !Object.keys(CHARACTER_NAMES).some((data) => trackedTokens.has(data)));
     renderStage(now);
@@ -538,17 +721,51 @@ function tick() {
 // found, (re)solves the homography from their known screen positions and
 // detected camera positions. If any are missing this frame (temporarily
 // occluded, out of view, etc.), the previous homography is kept as-is.
-function updateHomography(frame) {
-  const arMarkers = arDetector.detect(frame);
+// hammingDistance is how many of a marker's 36 squares were misread (0 is a
+// perfect read). Every two markers in this dictionary differ in at least 12
+// squares, so a read off by one or two can only be the marker it's closest
+// to; the C922 webcam routinely reads them that way. Reads further off are
+// treated as not seeing the marker at all, rather than risking a wrong id.
+const MAX_MISREAD_SQUARES = 2;
+
+function isTrustedRead(marker) {
+  return marker.hammingDistance <= MAX_MISREAD_SQUARES;
+}
+
+// Debug mode's small view of what the camera sees, with every marker it made
+// out outlined: green for a trusted read, yellow for one too far off. The
+// preview is blurred on screen (see style.css) so the camera can't read the
+// little markers inside it as real ones.
+const cameraPreview = document.getElementById('cameraPreview');
+const cameraPreviewCtx = cameraPreview.getContext('2d');
+
+function drawCameraPreview(arMarkers) {
+  const scale = cameraPreview.width / sampleCanvas.width;
+  cameraPreview.height = Math.round(sampleCanvas.height * scale);
+  cameraPreviewCtx.drawImage(sampleCanvas, 0, 0, cameraPreview.width, cameraPreview.height);
+
+  cameraPreviewCtx.lineWidth = 2;
+  cameraPreviewCtx.font = 'bold 12px monospace';
+  for (const marker of arMarkers) {
+    const color = isTrustedRead(marker) ? '#00ff88' : '#ffd400';
+    cameraPreviewCtx.strokeStyle = color;
+    cameraPreviewCtx.fillStyle = color;
+    cameraPreviewCtx.beginPath();
+    marker.corners.forEach((corner, i) => {
+      const method = i === 0 ? 'moveTo' : 'lineTo';
+      cameraPreviewCtx[method](corner.x * scale, corner.y * scale);
+    });
+    cameraPreviewCtx.closePath();
+    cameraPreviewCtx.stroke();
+    cameraPreviewCtx.fillText(String(marker.id), marker.corners[0].x * scale, marker.corners[0].y * scale - 3);
+  }
+}
+
+function updateHomography(arMarkers) {
   const correspondences = [];
 
   for (const marker of CORNER_MARKERS) {
-    // hammingDistance is 0 only for an exact bit-for-bit match. A nonzero
-    // distance means the read was corrupted (e.g. by glare) and the library
-    // guessed the closest known code — which can be flat-out wrong, so
-    // those are treated the same as not seeing the marker at all rather than
-    // risking a bad point in the homography.
-    const detected = arMarkers.find((m) => m.id === marker.id && m.hammingDistance === 0);
+    const detected = arMarkers.find((m) => m.id === marker.id && isTrustedRead(m));
     marker.element.classList.toggle('detected', !!detected);
 
     if (detected) {
@@ -559,14 +776,41 @@ function updateHomography(frame) {
     }
   }
 
-  if (correspondences.length < CORNER_MARKERS.length) {
-    const seen = `${correspondences.length}/${CORNER_MARKERS.length} corners seen`;
-    statusEl.textContent = homography ? `Tracking (last calibration, ${seen})` : `Calibrating… (${seen})`;
-    return;
+  if (correspondences.length === CORNER_MARKERS.length) {
+    homography = computeHomography(correspondences);
   }
+}
 
-  homography = computeHomography(correspondences);
-  statusEl.textContent = 'Tracking';
+// Characters can also be printed ArUco markers from the same dictionary as
+// the corners, which read far more reliably overhead than QR codes. Each
+// marker id stands in for a character's QR text, so everything downstream
+// (halos, names, facing) treats the two the same. Only trusted reads count,
+// as with the corners.
+const ARUCO_CHARACTER_IDS = {
+  4: 'object-a',
+  5: 'phone',
+};
+
+const arucoReadsEl = document.getElementById('arucoReads');
+
+function trackArucoCharacters(arMarkers) {
+  // Every marker the camera made out this frame, and how far its read was
+  // from an exact match (d0 = exact; anything else is ignored). Tells "the
+  // camera can't see the tag" apart from "it sees it but misreads it".
+  arucoReadsEl.textContent = `ArUco: ${arMarkers.map((m) => `${m.id}${m.hammingDistance ? ` (d${m.hammingDistance})` : ''}`).join(' ') || 'none'}${homography ? '' : ', not calibrated'}`;
+  const detections = arMarkers
+    .filter((m) => isTrustedRead(m) && ARUCO_CHARACTER_IDS[m.id])
+    .map((m) => {
+      const [topLeftCorner, topRightCorner, bottomRightCorner, bottomLeftCorner] = m.corners;
+      return {
+        data: ARUCO_CHARACTER_IDS[m.id],
+        location: { topLeftCorner, topRightCorner, bottomRightCorner, bottomLeftCorner },
+      };
+    })
+    .filter((detection) => isOnMonitor(detection.location));
+  if (detections.length) {
+    updateTrackedTokens(detections);
+  }
 }
 
 function elementCenter(element) {
@@ -580,25 +824,16 @@ function averageOf(points) {
 }
 
 // ---------------------------------------------------------------------------
-// Position and movement: what each character's place on the monitor, and how
-// it's moving relative to the lands and to the other characters, does.
-//  - Into / out of the monitor: the portal pops open, or shrinks closed.
-//  - At the rim: the world moves like a treadmill and the portal blinks, since
-//    the token itself stands still.
-//  - Toward / away from "need help": a black poisonous aura with pirate flags
-//    gathers while a character approaches, and fades as it walks away.
-//  - Toward / away from each other: a blinking bond builds between two
-//    characters, and turns into bestie mode once they're adjacent.
+// Position and movement: what each character's place on the monitor, and
+// where it faces relative to the other character, does.
+//  - Into / out of the monitor: the halo pops open, or shrinks closed.
+//  - Facing each other (heads pointing at one another): a road opens between
+//    them and a glow builds as they get closer, turning into bestie mode once
+//    they're adjacent. Turning away drains it.
 // ---------------------------------------------------------------------------
 
 // A portal takes 1 / this many seconds to fully open or close.
 const PORTAL_OPEN_PER_SEC = 3;
-
-// How far past the "need help" box (as a fraction of the box's width) the
-// poison starts to reach a character walking toward it.
-const POISON_REACH = 0.8;
-const POISON_RISE_PER_SEC = 0.8;
-const POISON_FADE_PER_SEC = 0.5;
 
 // Distances between characters are measured in code widths, so they mean the
 // same thing however high the camera is. Adjacent means no other token could
@@ -609,13 +844,16 @@ const ADJACENT_CODES = 2;
 const ADJACENT_RELEASE_CODES = 2.4;
 // The bond starts building within this many code widths.
 const BOND_RANGE_CODES = 8;
-// Faster than this (in code widths, or pixels for the "need help" box, per
-// second) counts as moving toward or away; slower is detection jitter.
-const TREND_CODES_PER_SEC = 0.6;
-const TREND_PX_PER_SEC = 40;
 const BOND_RISE_PER_SEC = 1.5;
+// Each character's head has to point within this many degrees of the other's
+// center for them to count as facing; once facing, they can turn a little
+// further before it stops, so jitter at the edge can't flicker the road.
+const FACING_DEGREES = 30;
+const FACING_RELEASE_DEGREES = 40;
+const FACING_ENDS_AFTER_MS = 500;
+const ROAD_OPEN_PER_SEC = 2.5;
 const BOND_DRAIN_PER_SEC = 0.8;
-// Bestie mode outlasts brief detection dropouts, like OUTSIDE_LAND_AFTER_MS.
+// Bestie mode outlasts brief detection dropouts.
 const BESTIE_ENDS_AFTER_MS = 800;
 
 const characterStates = new Map();
@@ -627,15 +865,6 @@ function approach(value, target, maxStep) {
 
 function clamp01(value) {
   return Math.max(0, Math.min(1, value));
-}
-
-// "toward" when the distance is shrinking faster than `threshold`, "away"
-// when it is growing that fast, otherwise "still" (jitter).
-function trendOf(rate, threshold) {
-  if (rate < -threshold) {
-    return 'toward';
-  }
-  return rate > threshold ? 'away' : 'still';
 }
 
 // Smooths a jittery distance and its rate of change. `track` holds both
@@ -662,91 +891,48 @@ function characterGeometry(location) {
   const bottomLeft = applyHomography(homography, bottomLeftCorner);
   const bottomRight = applyHomography(homography, bottomRightCorner);
 
-  const radius = Math.hypot(topLeft.x - center.x, topLeft.y - center.y) * 1.3 * 2;
+  const radius = Math.hypot(topLeft.x - center.x, topLeft.y - center.y) * 1.6;
 
   // "Up" in the code's own orientation (from its bottom edge toward its
-  // top edge) rather than screen-space up, so the offset stays centered
-  // over the code even when it's rotated rather than drifting sideways.
+  // top edge) rather than screen-space up, so it follows the tag's rotation.
   const codeWidth = Math.hypot(topRight.x - topLeft.x, topRight.y - topLeft.y);
   const codeHeight = Math.hypot(topLeft.x - bottomLeft.x, topLeft.y - bottomLeft.y);
   const upX = (topLeft.x - bottomLeft.x) / codeHeight;
   const upY = (topLeft.y - bottomLeft.y) / codeHeight;
 
-  const offset = codeWidth * 0.5;
-  const portalCenter = {
-    x: (topLeft.x + topRight.x) / 2 + upX * offset,
-    y: (topLeft.y + topRight.y) / 2 + upY * offset,
+  // The head is the tag's bottom edge, where the name is printed on the
+  // paper; a character faces the way its head points.
+  const head = {
+    x: (bottomLeft.x + bottomRight.x) / 2,
+    y: (bottomLeft.y + bottomRight.y) / 2,
   };
+  const facing = { x: -upX, y: -upY };
 
-  // Below the code's own bottom edge (opposite side from the portal, which
-  // floats above its top edge), so the two don't overlap.
+  // Just past the head, like the printed name.
   const namePosition = {
-    x: (bottomLeft.x + bottomRight.x) / 2 - upX * 24,
-    y: (bottomLeft.y + bottomRight.y) / 2 - upY * 24,
+    x: head.x - upX * 24,
+    y: head.y - upY * 24,
   };
 
-  return { center, portalCenter, radius, namePosition, codeSize: codeWidth };
-}
-
-function distanceToRect(point, rect) {
-  const dx = Math.max(rect.left - point.x, 0, point.x - rect.right);
-  const dy = Math.max(rect.top - point.y, 0, point.y - rect.bottom);
-  return Math.hypot(dx, dy);
+  return { center, portalCenter: center, head, facing, radius, namePosition, codeSize: codeWidth };
 }
 
 // A character's last geometry is kept after it leaves, so its portal can
 // close where it was.
-function updateCharacters(dt, scrolled) {
-  const needHelpRect = elementRect(landNamed('need help').element);
-
+function updateCharacters(dt) {
   for (const data of Object.keys(CHARACTER_NAMES)) {
     const token = homography ? trackedTokens.get(data) : null;
     let state = characterStates.get(data);
     if (!state) {
-      state = { geometry: null, present: false, open: 0, pushing: 0, poison: 0, help: { distance: null, rate: 0 }, helpReach: 0 };
+      state = { geometry: null, present: false, open: 0 };
       characterStates.set(data, state);
     }
 
     state.present = !!token;
     state.open = approach(state.open, state.present ? 1 : 0, PORTAL_OPEN_PER_SEC * dt);
-    if (!state.present) {
-      state.pushing = 0;
-      state.help.distance = null;
-      state.poison = approach(state.poison, 0, POISON_FADE_PER_SEC * dt);
-      continue;
+    if (state.present) {
+      state.geometry = characterGeometry(token.location);
     }
-    state.geometry = characterGeometry(token.location);
-    const { center } = state.geometry;
-
-    // How hard it pushes the treadmill, counted only along an axis the world
-    // actually moved in that direction.
-    const push = edgePushAt(center);
-    const along = (p, moved) => (moved !== 0 && Math.sign(p) === Math.sign(moved) ? Math.abs(p) : 0);
-    state.pushing = Math.max(along(push.x, scrolled.x), along(push.y, scrolled.y));
-
-    // The treadmill moving the box toward a character counts as walking
-    // toward it, which is what it is in the world.
-    const reach = (needHelpRect.right - needHelpRect.left) * POISON_REACH;
-    const rawDistance = distanceToRect(center, needHelpRect);
-    trackDistance(state.help, rawDistance, dt);
-    state.helpReach = clamp01(1 - state.help.distance / reach);
-
-    let target = state.poison;
-    if (rawDistance === 0) {
-      target = 1;
-    } else {
-      const trend = trendOf(state.help.rate, TREND_PX_PER_SEC);
-      if (trend === 'toward') {
-        target = Math.max(state.poison, state.helpReach);
-      } else if (trend === 'away') {
-        target = 0;
-      }
-      // Standing still holds the poison, but never more than its reach, so
-      // it's gone once a character is out of range.
-      target = Math.min(target, state.helpReach);
-    }
-    const rate = target > state.poison ? POISON_RISE_PER_SEC : POISON_FADE_PER_SEC;
-    state.poison = approach(state.poison, target, rate * dt);
   }
 }
 
@@ -758,7 +944,7 @@ function updatePairs(now, dt) {
       const key = `${a}|${b}`;
       let pair = pairStates.get(key);
       if (!pair) {
-        pair = { a, b, distance: null, rate: 0, trend: 'still', charge: 0, bestie: false, lastAdjacentAt: -Infinity, hue: 0 };
+        pair = { a, b, distance: null, rate: 0, charge: 0, bestie: false, lastAdjacentAt: -Infinity, facing: false, lastFacingAt: -Infinity, road: 0, hue: 0, flow: 0 };
         pairStates.set(key, pair);
       }
 
@@ -768,19 +954,26 @@ function updatePairs(now, dt) {
       let adjacent = false;
       let closeness = 0;
 
+      let facingNow = false;
       if (together) {
         const { center: ca, codeSize: sa } = stateA.geometry;
         const { center: cb, codeSize: sb } = stateB.geometry;
         trackDistance(pair, Math.hypot(ca.x - cb.x, ca.y - cb.y) / ((sa + sb) / 2), dt);
-        pair.trend = trendOf(pair.rate, TREND_CODES_PER_SEC);
         adjacent = pair.distance < (pair.bestie ? ADJACENT_RELEASE_CODES : ADJACENT_CODES);
         closeness = clamp01(1 - (pair.distance - ADJACENT_CODES) / (BOND_RANGE_CODES - ADJACENT_CODES));
+        const limit = pair.facing ? FACING_RELEASE_DEGREES : FACING_DEGREES;
+        facingNow = isFacing(stateA.geometry, cb, limit) && isFacing(stateB.geometry, ca, limit);
       } else {
         pair.distance = null;
-        pair.trend = 'still';
       }
 
-      if (adjacent) {
+      if (facingNow) {
+        pair.lastFacingAt = now;
+      }
+      pair.facing = facingNow || (together && now - pair.lastFacingAt < FACING_ENDS_AFTER_MS);
+      pair.road = approach(pair.road, pair.facing ? 1 : 0, ROAD_OPEN_PER_SEC * dt);
+
+      if (pair.facing && adjacent) {
         pair.charge = 1;
         pair.lastAdjacentAt = now;
         if (!pair.bestie) {
@@ -788,21 +981,35 @@ function updatePairs(now, dt) {
           speakParts([CHARACTER_NAMES[a], 'and', CHARACTER_NAMES[b], 'are besties']);
         }
       } else {
-        if (pair.trend === 'toward') {
-          pair.charge = approach(pair.charge, Math.max(pair.charge, closeness), BOND_RISE_PER_SEC * dt);
-        } else if (pair.trend === 'away' || !together) {
-          pair.charge = approach(pair.charge, 0, BOND_DRAIN_PER_SEC * dt);
-        }
+        // Facing, the glow follows how close they are; turned away (or one
+        // gone), it drains.
+        const target = pair.facing ? closeness : 0;
+        const rate = target > pair.charge ? BOND_RISE_PER_SEC : BOND_DRAIN_PER_SEC;
+        pair.charge = approach(pair.charge, target, rate * dt);
         if (pair.bestie && now - pair.lastAdjacentAt > BESTIE_ENDS_AFTER_MS) {
           pair.bestie = false;
         }
       }
+      // Moves the road's dashes toward the middle, faster as the glow builds.
+      pair.flow += dt * (0.6 + 1.4 * pair.charge);
 
       // The glow's colors drift faster as the bond nears bestie mode. Kept
       // as a running hue, so changing speed (or turning bestie) never jumps.
       pair.hue = (pair.hue + dt * (40 + 80 * (pair.bestie ? 1 : pair.charge))) % 360;
     }
   }
+}
+
+// Whether a character's head points within `limitDegrees` of `target`.
+function isFacing(geometry, target, limitDegrees) {
+  const dx = target.x - geometry.center.x;
+  const dy = target.y - geometry.center.y;
+  const length = Math.hypot(dx, dy);
+  if (length === 0) {
+    return true;
+  }
+  const cos = (geometry.facing.x * dx + geometry.facing.y * dy) / length;
+  return cos >= Math.cos((limitDegrees * Math.PI) / 180);
 }
 
 function renderStage(now) {
@@ -822,10 +1029,6 @@ function renderStage(now) {
       drawCharacter(data, state, t);
     }
   }
-
-  if (fingertip && performance.now() - fingertip.seenAt < POINT_GRACE_MS) {
-    drawFingertip(fingertip);
-  }
 }
 
 function easeOutBack(x) {
@@ -835,111 +1038,95 @@ function easeOutBack(x) {
 
 function drawCharacter(data, state, t) {
   const { portalCenter, radius, namePosition } = state.geometry;
-  const poison = state.poison * state.open;
-
-  if (poison > 0.01) {
-    drawPoisonAura(portalCenter, radius, poison, t);
+  const style = HALO_STYLES_BY_DATA[data];
+  if (style) {
+    drawHologramHalo(portalCenter, radius * Math.max(0, easeOutBack(state.open)), style, state.open, t);
   }
-
-  // Pushing the treadmill blinks the portal, faster the deeper into the rim.
-  let alpha = state.open;
-  if (state.pushing > 0) {
-    alpha *= 1 - 0.45 * state.pushing * (0.5 + 0.5 * Math.sin(t * (8 + 8 * state.pushing)));
-  }
-  const portalImage = PORTAL_IMAGES_BY_DATA[data];
-  if (portalImage) {
-    drawPortal(portalImage, portalCenter, radius * Math.max(0, easeOutBack(state.open)), alpha);
-  }
-  if (state.open < 1) {
-    drawPortalRing(portalCenter, radius, state.open);
-  }
-
-  if (poison > 0.01) {
-    drawPirateFlags(portalCenter, radius, poison, t);
-  }
-
-  drawCharacterName(CHARACTER_NAMES[data], namePosition, state.open);
+  drawCharacterName(CHARACTER_NAMES[data], namePosition, state.open, style);
 }
 
-function drawCharacterName(name, position, alpha) {
-  stageCtx.save();
-  stageCtx.globalAlpha = alpha;
-  stageCtx.font = 'bold 22px monospace';
-  stageCtx.textAlign = 'center';
-  stageCtx.textBaseline = 'middle';
-  stageCtx.lineWidth = 5;
-  stageCtx.strokeStyle = '#000';
-  stageCtx.strokeText(name, position.x, position.y);
-  stageCtx.fillStyle = '#F5E2BA';
-  stageCtx.fillText(name, position.x, position.y);
-  stageCtx.restore();
+function hsla([h, s, l], a) {
+  return `hsla(${((h % 360) + 360) % 360}, ${s}%, ${l}%, ${a})`;
 }
 
-// Sized bigger than the code itself so it shows through around its edges,
-// rather than a hard-edged shape.
-function drawPortal(image, center, radius, alpha) {
-  if (!image.complete) {
+// A round glow that fades smoothly to nothing at its edge.
+function softGlow(x, y, r, color, a) {
+  if (r <= 0 || a <= 0) {
     return;
   }
-
-  stageCtx.save();
-  stageCtx.globalAlpha = alpha;
-  const size = radius * 2;
-  stageCtx.drawImage(image, center.x - radius, center.y - radius, size, size);
-  stageCtx.restore();
-}
-
-// A ring that spreads out as a portal opens and closes in as it shuts,
-// brightest halfway.
-function drawPortalRing(center, radius, open) {
-  stageCtx.save();
-  stageCtx.globalAlpha = Math.sin(open * Math.PI) * 0.9;
-  stageCtx.strokeStyle = '#F5E2BA';
-  stageCtx.lineWidth = 3;
-  stageCtx.beginPath();
-  stageCtx.arc(center.x, center.y, radius * (0.5 + open * 0.7), 0, Math.PI * 2);
-  stageCtx.stroke();
-  stageCtx.restore();
-}
-
-function drawPoisonAura(center, radius, level, t) {
-  const r = radius * (1.1 + 0.6 * level) * (1 + 0.06 * Math.sin(t * 3));
-  const gradient = stageCtx.createRadialGradient(center.x, center.y, r * 0.2, center.x, center.y, r);
-  gradient.addColorStop(0, `rgba(5, 0, 10, ${0.9 * level})`);
-  gradient.addColorStop(0.55, `rgba(30, 0, 40, ${0.65 * level})`);
-  gradient.addColorStop(0.8, `rgba(40, 90, 20, ${0.3 * level})`);
-  gradient.addColorStop(1, 'rgba(40, 90, 20, 0)');
-
-  stageCtx.save();
+  const gradient = stageCtx.createRadialGradient(x, y, 0, x, y, r);
+  gradient.addColorStop(0, hsla(color, a));
+  gradient.addColorStop(0.45, hsla(color, a * 0.5));
+  gradient.addColorStop(1, hsla(color, 0));
   stageCtx.fillStyle = gradient;
   stageCtx.beginPath();
-  stageCtx.arc(center.x, center.y, r, 0, Math.PI * 2);
+  stageCtx.arc(x, y, r, 0, Math.PI * 2);
   stageCtx.fill();
+}
+
+function drawCharacterName(name, position, alpha, style) {
+  const bob = Math.sin(performance.now() / 600) * 2;
+  stageCtx.save();
+  stageCtx.globalAlpha = alpha;
+  stageCtx.font = `600 24px ${STAGE_FONT}`;
+  stageCtx.textAlign = 'center';
+  stageCtx.textBaseline = 'middle';
+  stageCtx.shadowColor = style ? hsla(style.glow, 0.95) : 'rgba(255, 255, 255, 0.9)';
+  stageCtx.shadowBlur = 14;
+  stageCtx.fillStyle = '#fffaf2';
+  stageCtx.fillText(name, position.x, position.y + bob);
   stageCtx.restore();
 }
 
-// More flags, bigger, the stronger the poison.
-function drawPirateFlags(center, radius, level, t) {
-  const count = Math.max(1, Math.round(level * 6));
-  const orbit = radius * (1 + 0.4 * level);
+// A character's hologram halo: a soft glow in its own color, rainbow-ish
+// light drifting around inside it, a bright heart, and a few twinkles
+// floating around the edge. Nothing is outlined, so it reads as light rather
+// than a drawn ring.
+function drawHologramHalo(center, radius, style, alpha, t) {
+  if (radius <= 0 || alpha <= 0) {
+    return;
+  }
+  const breathe = 0.85 + 0.15 * Math.sin(t * 2.2);
 
   stageCtx.save();
-  stageCtx.globalAlpha = Math.min(1, level * 1.5);
-  stageCtx.font = `${Math.round(22 + 10 * level)}px sans-serif`;
-  stageCtx.textAlign = 'center';
-  stageCtx.textBaseline = 'middle';
-  for (let i = 0; i < count; i += 1) {
-    const angle = t * 0.8 + (i * Math.PI * 2) / count;
-    const x = center.x + Math.cos(angle) * orbit;
-    const y = center.y + Math.sin(angle) * orbit * 0.9 + Math.sin(t * 3 + i) * 4;
-    stageCtx.fillText('🏴‍☠️', x, y);
+  softGlow(center.x, center.y, radius * 1.55, style.glow, 0.5 * alpha * breathe);
+
+  // Screen blending makes the overlapping sheen glow like light on light.
+  stageCtx.globalCompositeOperation = 'screen';
+  const count = style.sheen.length;
+  style.sheen.forEach((hue, i) => {
+    const angle = t * 0.7 + (i * Math.PI * 2) / count;
+    const orbit = radius * (0.38 + 0.12 * Math.sin(t * 1.3 + i));
+    const shimmer = 0.6 + 0.4 * Math.sin(t * 2.6 + i * 1.9);
+    softGlow(
+      center.x + Math.cos(angle) * orbit,
+      center.y + Math.sin(angle) * orbit,
+      radius * 0.85,
+      [hue, 95, 72],
+      0.28 * alpha * shimmer,
+    );
+  });
+  softGlow(center.x, center.y, radius * 0.7, [0, 0, 100], 0.22 * alpha * breathe);
+
+  stageCtx.globalCompositeOperation = 'source-over';
+  for (let i = 0; i < 6; i += 1) {
+    const angle = -t * 0.5 + (i * Math.PI * 2) / 6 + Math.sin(t + i) * 0.3;
+    const orbit = radius * (1.05 + 0.12 * Math.sin(t * 1.7 + i * 2.1));
+    const twinkle = 0.5 + 0.5 * Math.sin(t * 4 + i * 1.3);
+    drawTwinkle(
+      center.x + Math.cos(angle) * orbit,
+      center.y + Math.sin(angle) * orbit,
+      (3 + 4 * twinkle) * Math.min(1, radius / 60),
+      [style.sheen[i % count], 90, 85],
+      alpha * (0.35 + 0.65 * twinkle),
+    );
   }
   stageCtx.restore();
 }
 
-// The bond between two characters: a holographic bestie aura around both, a
-// shimmering rainbow glow while they come together, or the same glow losing
-// its color and fading as they part.
+// The bond between two characters: a path of light from head to head while
+// they face each other, a rainbow glow along it that builds as they get
+// closer, and the holographic bestie aura once they're adjacent.
 function drawBond(pair, t) {
   const stateA = characterStates.get(pair.a);
   const stateB = characterStates.get(pair.b);
@@ -949,46 +1136,32 @@ function drawBond(pair, t) {
   const a = stateA.geometry.portalCenter;
   const b = stateB.geometry.portalCenter;
   const radius = (stateA.geometry.radius + stateB.geometry.radius) / 2;
+  const styleA = HALO_STYLES_BY_DATA[pair.a];
+  const styleB = HALO_STYLES_BY_DATA[pair.b];
 
   if (pair.bestie) {
     drawBestieAura(a, b, radius, pair.hue, t);
     return;
   }
-  if (pair.charge < 0.02) {
-    return;
+  if (pair.road > 0.01) {
+    drawLightPath(stateA.geometry.head, stateB.geometry.head, stateA.geometry.codeSize, styleA, styleB, pair.road, pair.flow, t);
   }
-
-  // Breathes faster as the bond nears bestie mode. Parting drains the color
-  // out.
-  const parting = pair.trend === 'away';
-  const breathe = 0.65 + 0.35 * Math.sin(t * (1.5 + 4 * pair.charge));
-  const strength = pair.charge * breathe;
-  const saturation = parting ? 10 : 90;
-  const { hue } = pair;
-
-  stageCtx.save();
-  // Additive, so overlapping glows brighten like light rather than paint.
-  stageCtx.globalCompositeOperation = 'lighter';
-  drawGlowBridge(a, b, radius, strength, hue, saturation);
-  drawHalo(a, radius, strength, hue, saturation, t);
-  drawHalo(b, radius, strength, hue + 120, saturation, t);
-  stageCtx.restore();
+  if (pair.charge > 0.02) {
+    // Breathes faster as the bond nears bestie mode.
+    const breathe = 0.65 + 0.35 * Math.sin(t * (1.5 + 4 * pair.charge));
+    drawRainbowRibbon(a, b, radius * 0.9, pair.charge * breathe, pair.hue);
+  }
 }
 
-// A soft band of light from one portal to the other, its hue running across
-// the spectrum. Several widths stacked thin and faint give it soft edges.
-function drawGlowBridge(a, b, radius, strength, hue, saturation) {
-  const gradient = stageCtx.createLinearGradient(a.x, a.y, b.x, b.y);
-  for (let i = 0; i <= 4; i += 1) {
-    gradient.addColorStop(i / 4, `hsl(${(hue + i * 60) % 360}, ${saturation}%, 70%)`);
-  }
-
+// A soft band between two points, stacked wide-and-faint to narrow-and-bright
+// so it has no hard edge. `paint` is the stroke style for every layer.
+function softBand(a, b, width, paint, strength) {
   stageCtx.save();
-  stageCtx.strokeStyle = gradient;
+  stageCtx.strokeStyle = paint;
   stageCtx.lineCap = 'round';
-  for (const [width, alpha] of [[0.9, 0.06], [0.55, 0.1], [0.25, 0.16], [0.08, 0.3]]) {
+  for (const [w, alpha] of [[1, 0.07], [0.65, 0.1], [0.38, 0.15], [0.16, 0.3]]) {
     stageCtx.globalAlpha = alpha * strength;
-    stageCtx.lineWidth = radius * width;
+    stageCtx.lineWidth = width * w;
     stageCtx.beginPath();
     stageCtx.moveTo(a.x, a.y);
     stageCtx.lineTo(b.x, b.y);
@@ -997,106 +1170,137 @@ function drawGlowBridge(a, b, radius, strength, hue, saturation) {
   stageCtx.restore();
 }
 
-// A hologram-like halo around a portal: a soft colored glow, and a thin
-// rainbow rim that slowly turns.
-function drawHalo(center, radius, strength, hue, saturation, t) {
-  const outer = radius * 1.45;
-  const glow = stageCtx.createRadialGradient(center.x, center.y, radius * 0.75, center.x, center.y, outer);
-  glow.addColorStop(0, `hsla(${hue % 360}, ${saturation}%, 70%, 0)`);
-  glow.addColorStop(0.35, `hsla(${hue % 360}, ${saturation}%, 70%, ${0.45 * strength})`);
-  glow.addColorStop(1, `hsla(${(hue + 60) % 360}, ${saturation}%, 70%, 0)`);
-  stageCtx.fillStyle = glow;
-  stageCtx.beginPath();
-  stageCtx.arc(center.x, center.y, outer, 0, Math.PI * 2);
-  stageCtx.fill();
+// While two characters face each other: a glowing path that grows from both
+// heads to meet in the middle, blending from one character's color to the
+// other's, with little motes of rainbow light drifting along it toward the
+// middle.
+function drawLightPath(a, b, codeSize, styleA, styleB, open, flow, t) {
+  const length = Math.hypot(b.x - a.x, b.y - a.y);
+  if (length < 1) {
+    return;
+  }
+  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const toward = (from, amount) => ({ x: from.x + (mid.x - from.x) * amount, y: from.y + (mid.y - from.y) * amount });
+  const width = codeSize * 1.3;
 
-  const rim = rainbowGradient(center.x, center.y, radius, hue, saturation, t);
+  const paint = stageCtx.createLinearGradient(a.x, a.y, b.x, b.y);
+  paint.addColorStop(0, hsla(styleA.glow, 1));
+  paint.addColorStop(0.5, 'hsla(50, 100%, 92%, 1)');
+  paint.addColorStop(1, hsla(styleB.glow, 1));
+
   stageCtx.save();
-  stageCtx.strokeStyle = rim;
-  stageCtx.globalAlpha = 0.55 * strength;
-  stageCtx.lineWidth = radius * 0.06;
-  stageCtx.beginPath();
-  stageCtx.arc(center.x, center.y, radius * 1.02, 0, Math.PI * 2);
-  stageCtx.stroke();
+  stageCtx.globalCompositeOperation = 'screen';
+  for (const head of [a, b]) {
+    softBand(head, toward(head, open), width, paint, open);
+  }
+
+  const motes = Math.max(4, Math.round(length / (codeSize * 0.9)));
+  for (const [head, offset] of [[a, 0], [b, 0.5]]) {
+    for (let i = 0; i < motes; i += 1) {
+      const along = (flow * 0.35 + offset + i / motes) % 1;
+      if (along > open) {
+        continue;
+      }
+      const p = toward(head, along);
+      const sway = Math.sin(t * 2 + i * 1.7) * codeSize * 0.15;
+      const fade = Math.sin(along * Math.PI) * open;
+      softGlow(p.x + sway * (b.y - a.y) / length, p.y - sway * (b.x - a.x) / length, codeSize * 0.22, [(i * 47 + flow * 60) % 360, 95, 78], 0.7 * fade);
+    }
+  }
   stageCtx.restore();
 }
 
-// The spectrum turning around (x, y), starting at `hue`. Conic gradients
-// are missing from older Safari, which gets a straight sweep across instead.
-function rainbowGradient(x, y, size, hue, saturation, t) {
-  const gradient = stageCtx.createConicGradient
-    ? stageCtx.createConicGradient(t * 0.8, x, y)
-    : stageCtx.createLinearGradient(x - size, y, x + size, y);
+// The approach glow: a soft rainbow ribbon between the two halos.
+function drawRainbowRibbon(a, b, width, strength, hue) {
+  const paint = stageCtx.createLinearGradient(a.x, a.y, b.x, b.y);
   for (let i = 0; i <= 6; i += 1) {
-    gradient.addColorStop(i / 6, `hsl(${(hue + i * 60) % 360}, ${saturation}%, 72%)`);
+    paint.addColorStop(i / 6, `hsl(${(hue + i * 60) % 360}, 95%, 75%)`);
   }
-  return gradient;
+  stageCtx.save();
+  stageCtx.globalCompositeOperation = 'screen';
+  softBand(a, b, width, paint, strength);
+  stageCtx.restore();
 }
 
-// The ellipse around two portals that the bestie aura fills.
+// The ellipse around two halos that the bestie aura fills.
 function auraShape(a, b, radius) {
   return {
     x: (a.x + b.x) / 2,
     y: (a.y + b.y) / 2,
-    rx: Math.hypot(b.x - a.x, b.y - a.y) / 2 + radius * 0.95,
-    ry: radius * 1.05,
+    rx: Math.hypot(b.x - a.x, b.y - a.y) / 2 + radius * 1.1,
+    ry: radius * 1.25,
     angle: Math.atan2(b.y - a.y, b.x - a.x),
   };
 }
 
-// The approach glow at full strength, picking up exactly where it left off,
-// inside a soft rainbow ring around both portals with twinkles circling it.
+// Both characters wrapped in one soft rainbow hologram: a pearly cloud, bands
+// of color drifting around inside it, twinkles floating around its edge, and
+// "besties" bobbing above in rainbow letters.
 function drawBestieAura(a, b, radius, hue, t) {
   const { x, y, rx, ry, angle } = auraShape(a, b, radius);
-  const breathe = 0.85 + 0.15 * Math.sin(t * 5.5);
-
-  stageCtx.save();
-  stageCtx.globalCompositeOperation = 'lighter';
-  drawGlowBridge(a, b, radius, breathe, hue, 90);
-  drawHalo(a, radius, breathe, hue, 90, t);
-  drawHalo(b, radius, breathe, hue + 120, 90, t);
-
-  stageCtx.strokeStyle = rainbowGradient(x, y, rx, hue, 90, t);
-  for (const [width, alpha] of [[0.5, 0.08], [0.28, 0.14], [0.12, 0.25], [0.035, 0.7]]) {
-    stageCtx.globalAlpha = alpha * breathe;
-    stageCtx.lineWidth = radius * width;
-    stageCtx.beginPath();
-    stageCtx.ellipse(x, y, rx, ry, angle, 0, Math.PI * 2);
-    stageCtx.stroke();
-  }
-
+  const breathe = 0.85 + 0.15 * Math.sin(t * 3);
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
-  for (let i = 0; i < 16; i += 1) {
-    const around = (i * Math.PI * 2) / 16 + t * 0.6;
-    const twinkle = 0.5 + 0.5 * Math.sin(t * 6 + i * 1.7);
-    const px = Math.cos(around) * rx;
-    const py = Math.sin(around) * ry;
-    stageCtx.globalAlpha = 0.4 + 0.6 * twinkle;
-    stageCtx.fillStyle = `hsl(${(hue + i * 22.5) % 360}, 90%, 82%)`;
-    drawSparkle(x + px * cos - py * sin, y + px * sin + py * cos, 5 + 5 * twinkle);
-  }
+  const onEllipse = (around, scale) => {
+    const px = Math.cos(around) * rx * scale;
+    const py = Math.sin(around) * ry * scale;
+    return { x: x + px * cos - py * sin, y: y + px * sin + py * cos };
+  };
+
+  stageCtx.save();
+  // The cloud: a radial gradient stretched into the ellipse.
+  stageCtx.save();
+  stageCtx.translate(x, y);
+  stageCtx.rotate(angle);
+  stageCtx.scale(rx, ry);
+  const cloud = stageCtx.createRadialGradient(0, 0, 0, 0, 0, 1.2);
+  cloud.addColorStop(0, `hsla(${hue % 360}, 100%, 96%, ${0.5 * breathe})`);
+  cloud.addColorStop(0.55, `hsla(${(hue + 60) % 360}, 95%, 80%, ${0.3 * breathe})`);
+  cloud.addColorStop(1, `hsla(${(hue + 120) % 360}, 95%, 75%, 0)`);
+  stageCtx.fillStyle = cloud;
+  stageCtx.beginPath();
+  stageCtx.arc(0, 0, 1.2, 0, Math.PI * 2);
+  stageCtx.fill();
   stageCtx.restore();
 
-  const labelY = y - radius * 1.25;
-  stageCtx.save();
-  stageCtx.font = 'bold 22px monospace';
+  stageCtx.globalCompositeOperation = 'screen';
+  for (let i = 0; i < 10; i += 1) {
+    const p = onEllipse(t * 0.5 + (i * Math.PI * 2) / 10, 0.7);
+    softGlow(p.x, p.y, radius * 0.9, [hue + i * 36, 95, 72], 0.3 * breathe);
+  }
+  for (const center of [a, b]) {
+    softGlow(center.x, center.y, radius * 0.8, [0, 0, 100], 0.25 * breathe);
+  }
+
+  stageCtx.globalCompositeOperation = 'source-over';
+  for (let i = 0; i < 14; i += 1) {
+    const twinkle = 0.5 + 0.5 * Math.sin(t * 5 + i * 1.7);
+    const p = onEllipse(-t * 0.35 + (i * Math.PI * 2) / 14, 1.05 + 0.08 * Math.sin(t * 2 + i));
+    drawTwinkle(p.x, p.y, 4 + 6 * twinkle, [hue + i * 26, 90, 85], 0.35 + 0.65 * twinkle);
+  }
+
+  const labelY = y - ry * 1.15 + Math.sin(t * 2.4) * 4;
+  stageCtx.font = `700 30px ${STAGE_FONT}`;
   stageCtx.textAlign = 'center';
   stageCtx.textBaseline = 'middle';
-  stageCtx.lineWidth = 5;
-  stageCtx.strokeStyle = '#000';
-  const labelGradient = stageCtx.createLinearGradient(x - 50, labelY, x + 50, labelY);
-  for (let i = 0; i <= 4; i += 1) {
-    labelGradient.addColorStop(i / 4, `hsl(${(hue + i * 60) % 360}, 90%, 75%)`);
+  const label = stageCtx.createLinearGradient(x - 70, labelY, x + 70, labelY);
+  for (let i = 0; i <= 6; i += 1) {
+    label.addColorStop(i / 6, `hsl(${(hue + i * 60) % 360}, 95%, 72%)`);
   }
-  stageCtx.fillStyle = labelGradient;
-  stageCtx.strokeText('besties', x, labelY);
+  stageCtx.shadowColor = 'rgba(255, 255, 255, 0.95)';
+  stageCtx.shadowBlur = 16;
+  stageCtx.fillStyle = label;
   stageCtx.fillText('besties', x, labelY);
   stageCtx.restore();
 }
 
-// A four-pointed twinkle.
-function drawSparkle(x, y, size) {
+// A soft four-pointed twinkle with a glow around it.
+function drawTwinkle(x, y, size, color, alpha) {
+  stageCtx.save();
+  stageCtx.globalAlpha = alpha;
+  stageCtx.shadowColor = hsla(color, 1);
+  stageCtx.shadowBlur = size * 2;
+  stageCtx.fillStyle = hsla([color[0], color[1], 96], 1);
   stageCtx.beginPath();
   stageCtx.moveTo(x, y - size);
   stageCtx.quadraticCurveTo(x, y, x + size, y);
@@ -1104,6 +1308,7 @@ function drawSparkle(x, y, size) {
   stageCtx.quadraticCurveTo(x, y, x - size, y);
   stageCtx.quadraticCurveTo(x, y, x, y - size);
   stageCtx.fill();
+  stageCtx.restore();
 }
 
 // Solves for a homography (a 3x3 projective transform, with h33 fixed to 1)
@@ -1190,9 +1395,9 @@ async function scanForQRCodes() {
     latestDetections = results.map(scaleUpToFullRes);
     recordScanResult(latestDetections.length > 0);
     updateTrackedTokens(latestDetections.filter((detection) => isOnMonitor(detection.location)));
-    updateCharacterLands();
   } catch (error) {
     console.error('QR decode failed:', error);
+    showError(`QR decode: ${error.message || error}`);
   } finally {
     detectionInFlight = false;
   }
@@ -1229,7 +1434,7 @@ function centerOf(location) {
 // The camera sees the whole table, not just the monitor. A code counts as on
 // the monitor while any part of it is within the outer edges of the corner
 // markers. One entirely past them is dropped before tracking, as if it
-// weren't there: no portal, no name, no land, no treadmill.
+// weren't there: no halo, no name.
 function monitorBounds() {
   const topLeft = CORNER_MARKERS[0].element.getBoundingClientRect();
   const bottomRight = CORNER_MARKERS[2].element.getBoundingClientRect();
@@ -1246,212 +1451,3 @@ function isOnMonitor(location) {
     return x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom;
   });
 }
-
-// ---------------------------------------------------------------------------
-// Hand pointing: pointing at a land with an index finger announces who is in
-// it, e.g. "JuJu is doing great", "no one needs help", "JuJu and 雨轩 are
-// doing great".
-// ---------------------------------------------------------------------------
-
-const MEDIAPIPE_VERSION = '1.1.0';
-const HAND_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
-
-// Hand detection is comparatively expensive, so it runs a few times a
-// second rather than on every frame.
-const HAND_DETECT_INTERVAL_MS = 80;
-// The fingertip has to stay on one land this long before it counts as
-// pointing at it, so a hand sweeping across the display doesn't announce
-// every land it passes over. A brief dropout (a missed frame) doesn't reset
-// the timer.
-const POINT_HOLD_MS = 700;
-const POINT_GRACE_MS = 350;
-const POINT_ANSWER_DISPLAY_MS = 6000;
-
-const handStatusEl = document.getElementById('handStatus');
-const pointingAnswerEl = document.getElementById('pointingAnswer');
-
-let handLandmarker = null;
-let lastHandDetectAt = 0;
-let fingertip = null;
-let pointState = null;
-let pointingAnswerTimer = null;
-
-// MediaPipe hand landmark indices: the wrist is 0, and each finger is
-// [knuckle, middle joint (pip), tip].
-const INDEX_FINGER = [5, 6, 8];
-const OTHER_FINGERS = [[9, 10, 12], [13, 14, 16], [17, 18, 20]];
-const INDEX_TIP = 8;
-
-// A finger counts as extended when its tip is clearly farther from the wrist
-// than its middle joint is, and curled when the tip has folded back closer.
-// Comparing distances from the wrist (rather than looking at up/down) makes
-// this work however the hand is rotated, e.g. seen from above.
-const EXTENDED_RATIO = 1.1;
-const CURLED_RATIO = 0.9;
-
-function fingerReach(points, finger) {
-  const [, pip, tip] = finger;
-  const wrist = points[0];
-  const dist = (i) => Math.hypot(points[i].x - wrist.x, points[i].y - wrist.y);
-  return dist(tip) / dist(pip);
-}
-
-// `points` are the 21 hand landmarks in pixel space. Pointing means the
-// index finger is out while the middle finger is folded away and at least
-// one of the ring/pinky is too (which rules out an open hand, a peace sign
-// and a raised middle finger).
-function isPointingGesture(points) {
-  if (fingerReach(points, INDEX_FINGER) < EXTENDED_RATIO) {
-    return false;
-  }
-
-  const [middle, ...ringAndPinky] = OTHER_FINGERS.map((finger) => fingerReach(points, finger));
-  return middle < CURLED_RATIO && ringAndPinky.some((reach) => reach < CURLED_RATIO);
-}
-
-// Characters currently in `land`, in CHARACTER_NAMES order.
-function namesInLand(land) {
-  return Object.keys(CHARACTER_NAMES)
-    .filter((data) => characterLands.get(data) === land)
-    .map((data) => CHARACTER_NAMES[data]);
-}
-
-// The answer to "who is in this land?" as separate parts, so it can be shown
-// as text and spoken with each part in the right voice (see speakParts).
-function whoIsInParts(land) {
-  const names = namesInLand(land);
-  const { singular, plural } = landNamed(land);
-  if (names.length === 0) {
-    return ['no one', singular];
-  }
-
-  const parts = [];
-  names.forEach((name, i) => {
-    if (i > 0) {
-      parts.push('and');
-    }
-    parts.push(name);
-  });
-  parts.push(names.length === 1 ? singular : plural);
-  return parts;
-}
-
-function announceWhoIsIn(land) {
-  const parts = whoIsInParts(land);
-
-  pointingAnswerEl.textContent = parts.join(' ');
-  clearTimeout(pointingAnswerTimer);
-  pointingAnswerTimer = setTimeout(() => {
-    pointingAnswerEl.textContent = '';
-  }, POINT_ANSWER_DISPLAY_MS);
-
-  speakParts(parts);
-}
-
-// Tracks which land is being pointed at and announces it once the fingertip
-// has rested there for POINT_HOLD_MS. Pointing at a land again (after
-// moving away from it, or to another land) announces again.
-function updatePointState(land, now) {
-  if (land) {
-    if (!pointState || pointState.land !== land) {
-      pointState = { land, since: now, lastSeen: now, announced: false };
-    } else {
-      pointState.lastSeen = now;
-    }
-
-    if (!pointState.announced && now - pointState.since >= POINT_HOLD_MS) {
-      pointState.announced = true;
-      announceWhoIsIn(land);
-    }
-  } else if (pointState && now - pointState.lastSeen > POINT_GRACE_MS) {
-    pointState = null;
-  }
-
-  const active = pointState ? pointState.land : null;
-  for (const l of LANDS) {
-    l.element.classList.toggle('pointed', l.name === active);
-  }
-}
-
-function detectPointing() {
-  if (!handLandmarker || !homography) {
-    return;
-  }
-
-  const now = performance.now();
-  if (now - lastHandDetectAt < HAND_DETECT_INTERVAL_MS) {
-    return;
-  }
-  lastHandDetectAt = now;
-
-  try {
-    const landmarks = handLandmarker.detectForVideo(video, now).landmarks[0];
-    let tip = null;
-    let status = 'none';
-
-    if (landmarks) {
-      // Landmarks are normalized to the frame; scale to the same full-
-      // resolution camera space the homography was built in.
-      const points = landmarks.map((p) => ({ x: p.x * video.videoWidth, y: p.y * video.videoHeight }));
-      status = 'seen (not pointing)';
-
-      if (isPointingGesture(points)) {
-        tip = applyHomography(homography, points[INDEX_TIP]);
-        fingertip = { ...tip, seenAt: now };
-      }
-    }
-
-    const land = tip ? landContaining(tip) : null;
-    updatePointState(land, now);
-
-    if (tip) {
-      status = `pointing at ${land || 'no land'}`;
-    }
-    handStatusEl.textContent = `Hand: ${status}`;
-  } catch (error) {
-    console.error('Hand detection failed:', error);
-    handStatusEl.textContent = 'Hand: unavailable';
-    handLandmarker = null;
-  }
-}
-
-function drawFingertip(point) {
-  stageCtx.save();
-  stageCtx.beginPath();
-  stageCtx.arc(point.x, point.y, 14, 0, Math.PI * 2);
-  stageCtx.fillStyle = '#F5E2BA';
-  stageCtx.fill();
-  stageCtx.lineWidth = 4;
-  stageCtx.strokeStyle = '#000';
-  stageCtx.stroke();
-  stageCtx.restore();
-}
-
-// MediaPipe is loaded on demand (it's an ES module, and not needed until a
-// hand is in view). Failing to load it must never affect the camera or
-// token tracking, so any error is just reported in the status line.
-async function initHandLandmarker() {
-  handStatusEl.textContent = 'Hand: loading…';
-
-  const base = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}`;
-  const { FilesetResolver, HandLandmarker } = await import(`${base}/vision_bundle.mjs`);
-  const fileset = await FilesetResolver.forVisionTasks(`${base}/wasm`);
-
-  const create = (delegate) => HandLandmarker.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: HAND_MODEL_URL, delegate },
-    runningMode: 'VIDEO',
-    numHands: 1,
-  });
-
-  try {
-    handLandmarker = await create('GPU');
-  } catch (gpuError) {
-    handLandmarker = await create('CPU');
-  }
-  handStatusEl.textContent = 'Hand: ready';
-}
-
-initHandLandmarker().catch((error) => {
-  console.error('Hand detection unavailable:', error);
-  handStatusEl.textContent = 'Hand: unavailable';
-});

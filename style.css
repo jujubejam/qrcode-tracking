@@ -21,7 +21,7 @@ html, body {
    don't overlap. */
 #cameraSelect {
   position: absolute;
-  top: 168px;
+  top: 196px;
   left: 16px;
   z-index: 2;
   font: 14px monospace;
@@ -31,23 +31,24 @@ html, body {
   padding: 4px 8px;
 }
 
-#status {
+#focusStatus {
   position: absolute;
-  top: 168px;
-  right: 16px;
+  top: 228px;
+  left: 16px;
   z-index: 2;
   margin: 0;
-  font: 14px monospace;
-  color: #ffee00;
+  font: 12px monospace;
+  color: #F5E2BA;
+  text-shadow: 0 0 4px #000;
 }
 
 /* The three debug readouts below sit to the right of the bottom-left corner
-   marker (16px margin + 100px marker + 16px gap) so they never draw over
+   marker (16px margin + 128px framed marker + 16px gap) so they never draw over
    it: text on top of a marker can stop it being detected. */
 #detectedCodes {
   position: absolute;
   bottom: 36px;
-  left: 132px;
+  left: 160px;
   z-index: 2;
   margin: 0;
   font: 14px monospace;
@@ -55,10 +56,45 @@ html, body {
   max-width: 60vw;
 }
 
+/* Top center, between the top corner markers. Blurred just enough that the
+   camera can't decode the tiny markers inside it, while a person can still
+   see where the monitor sits in the frame. */
+#cameraPreview {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  width: 480px;
+  border: 2px solid #F5E2BA;
+  filter: blur(1.5px);
+}
+
+#errorLog {
+  position: absolute;
+  bottom: 76px;
+  left: 160px;
+  z-index: 2;
+  margin: 0;
+  font: 14px monospace;
+  color: #ff5a4f;
+  max-width: 60vw;
+}
+
+#arucoReads {
+  position: absolute;
+  bottom: 56px;
+  left: 160px;
+  z-index: 2;
+  margin: 0;
+  font: 14px monospace;
+  color: #ffb3d9;
+}
+
 #detectionRate {
   position: absolute;
   bottom: 16px;
-  left: 132px;
+  left: 160px;
   z-index: 2;
   margin: 0;
   font: 14px monospace;
@@ -75,9 +111,8 @@ html, body {
   width: 100vw;
   height: 100vh;
   z-index: 1;
-  /* Size and position are set by script.js (see layoutWorld):
-     the map is bigger than the screen and scrolls like a treadmill. */
-  background: #000 url('worldmap.jpg') no-repeat;
+  /* Plain green until script.js paints the grass field (see paintMeadow). */
+  background: #6fa64c center / cover no-repeat;
 }
 
 /* Fixed-position ArUco markers the camera uses to continuously (re)compute
@@ -88,12 +123,17 @@ html, body {
   z-index: 2;
   width: 100px;
   height: 100px;
+  /* A white frame (quiet zone) around the marker's black edge, so the camera
+     can find it against a dark background. */
+  padding: 14px;
+  background: #fff;
+  border-radius: 14px;
   outline: 4px solid transparent;
   box-shadow: 0 0 0 transparent;
   transition: outline-color 0.1s, box-shadow 0.1s;
 }
 
-.corner-marker.detected {
+body.debug .corner-marker.detected {
   outline-color: #00ff88;
   box-shadow: 0 0 16px #00ff88;
 }
@@ -124,114 +164,15 @@ html, body {
   left: 16px;
 }
 
-/* Three static, labeled QR codes, each in the middle of its own square
-   "land" (see .land-zone). Their position is set by script.js,
-   since they ride along with the scrolling world. */
-.status-marker {
-  position: absolute;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  z-index: 3;
-  text-align: center;
-}
-
-.status-marker-qr {
-  width: 110px;
-  height: 110px;
-  margin: 0 auto;
-}
-
-.status-marker-qr svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-.status-marker-label {
-  margin-top: 6px;
-  font: 14px monospace;
-  color: #fff;
-  background: rgba(0, 0, 0, 0.6);
-  padding: 2px 6px;
-  display: inline-block;
-}
-
-/* The square region around each status marker that counts as "on" that
-   land. Script.js reads each zone's actual rendered box (via
-   getBoundingClientRect) to test whether a tracked character is inside it,
-   so this size/position is the single source of truth for both the visual
-   boundary and the hit-test. */
-.land-zone {
-  position: absolute;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  z-index: 2;
-  width: clamp(260px, 38vmin, 460px);
-  height: clamp(260px, 38vmin, 460px);
-  border: 3px dashed rgba(245, 226, 186, 0.8);
-  background: rgba(245, 226, 186, 0.08);
-  box-sizing: border-box;
-}
-
-/* The land a pointing finger has rested on long enough to count. */
-.land-zone.pointed {
-  border-color: #fff;
-  background: rgba(245, 226, 186, 0.28);
-}
-
-#characterLands {
-  position: absolute;
-  top: 16px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 2;
-  margin: 0;
-  font: 14px monospace;
-  color: #F5E2BA;
-  background: rgba(0, 0, 0, 0.6);
-  padding: 4px 10px;
-  white-space: nowrap;
-}
-
-#pointingAnswer {
-  position: absolute;
-  bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 3;
-  margin: 0;
-  font: bold 24px monospace;
-  color: #F5E2BA;
-  text-shadow: 0 0 6px #000, 0 0 6px #000;
-  white-space: nowrap;
-}
-
-#handStatus {
-  position: absolute;
-  bottom: 56px;
-  left: 132px;
-  z-index: 2;
-  margin: 0;
-  font: 14px monospace;
-  color: #ffb3d9;
-}
-
-/* Waiting mode: no player has a token on the monitor. The world dims and a
+/* Waiting mode: no player has a token on the monitor. The stage dims and a
    message pulses; the corner markers stay untouched so calibration keeps
    working. */
-#stage,
-.land-zone,
-.status-marker {
+#stage {
   transition: filter 0.6s, opacity 0.6s;
 }
 
 body.waiting #stage {
-  filter: grayscale(0.8) brightness(0.4);
-}
-
-body.waiting .land-zone,
-body.waiting .status-marker {
-  opacity: 0.35;
+  filter: grayscale(0.5) brightness(0.75);
 }
 
 #waitingMessage {
@@ -241,9 +182,13 @@ body.waiting .status-marker {
   transform: translate(-50%, -50%);
   z-index: 3;
   margin: 0;
-  font: bold 28px monospace;
-  color: #F5E2BA;
-  text-shadow: 0 0 8px #000, 0 0 8px #000;
+  font: 600 32px 'Fredoka', ui-rounded, system-ui, sans-serif;
+  letter-spacing: 0.02em;
+  color: #fffaf2;
+  text-shadow:
+    0 0 12px rgba(255, 190, 230, 0.9),
+    0 0 28px rgba(170, 220, 255, 0.8),
+    0 0 48px rgba(255, 245, 180, 0.6);
   white-space: nowrap;
   opacity: 0;
   pointer-events: none;
@@ -257,4 +202,81 @@ body.waiting #waitingMessage {
 @keyframes waiting-pulse {
   0%, 100% { opacity: 0.35; }
   50% { opacity: 1; }
+}
+
+/* Debug tools (camera picker, focus, readouts, the corners' green "seen"
+   outline) stay hidden until the ladybug or the D key turns them on. */
+body:not(.debug) .debug {
+  display: none;
+}
+
+/* Bottom center, clear of the corner markers: the island button, then the
+   ladybug just to its right. */
+#backgroundToggle {
+  position: absolute;
+  bottom: 16px;
+  left: calc(50% - 24px);
+  transform: translateX(-50%);
+  z-index: 4;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  opacity: 0.6;
+  transition: opacity 0.2s;
+}
+
+#backgroundToggle:hover {
+  opacity: 1;
+}
+
+#backgroundToggle svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+#debugToggle {
+  position: absolute;
+  bottom: 16px;
+  left: calc(50% + 24px);
+  transform: translateX(-50%);
+  z-index: 4;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 0.2s;
+}
+
+#debugToggle:hover,
+body.debug #debugToggle {
+  opacity: 1;
+}
+
+#debugToggle svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  stroke: #111;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+#debugToggle .head {
+  fill: #111;
+}
+
+#debugToggle .shell {
+  fill: #d8281e;
+}
+
+#debugToggle .spot {
+  fill: #111;
+  stroke: none;
 }
